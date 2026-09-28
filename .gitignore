@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+*.enc
+*.part
+*.meta.json
+/key*.bin
+/*.dec.*
+.pytest_cache/
+.DS_Store
