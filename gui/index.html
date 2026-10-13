@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DES — шифрування файлів</title>
+<style>
+:root {
+  --bg: #f5f6f8;
+  --panel: #ffffff;
+  --ink: #1b1f24;
+  --muted: #5d6673;
+  --line: #d8dde4;
+  --accent: #1f4e79;
+  --accent-ink: #ffffff;
+  --soft: #eef2f7;
+  --ok: #1a7f4b;
+  --ok-bg: #e3f4ea;
+  --bad: #b3261e;
+  --bad-bg: #fbe9e7;
+  --code-bg: #f1f3f6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14171b;
+    --panel: #1d2127;
+    --ink: #e8ebef;
+    --muted: #9aa4b1;
+    --line: #333a44;
+    --accent: #7fb2e5;
+    --accent-ink: #10202f;
+    --soft: #252b33;
+    --ok: #6fd39a;
+    --ok-bg: #173526;
+    --bad: #ff9a90;
+    --bad-bg: #3d1d1a;
+    --code-bg: #171b20;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+}
+main { max-width: 1040px; margin: 0 auto; padding: 28px 16px 64px; }
+h1 { font-size: 26px; margin: 0 0 4px; }
+h2 { font-size: 18px; margin: 0 0 14px; }
+h3 { font-size: 15px; margin: 0; }
+p { margin: 0 0 10px; }
+.lead { color: var(--muted); margin-bottom: 20px; }
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 20px;
+  margin-bottom: 18px;
+}
+.grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 20px; }
+@media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+.drop {
+  border: 2px dashed var(--line);
+  border-radius: 12px;
+  min-height: 230px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px;
+  text-align: center;
+  cursor: pointer;
+  background: var(--soft);
+  transition: border-color .15s, background .15s;
+}
+.drop:hover, .drop.over, .drop:focus-visible { border-color: var(--accent); outline: none; }
+.drop img { max-width: 100%; max-height: 220px; border-radius: 6px; }
+.drop .big { font-size: 16px; font-weight: 600; }
+.muted { color: var(--muted); font-size: 13px; }
+.field { margin-bottom: 14px; }
+.field > label, .field > .label { display: block; font-weight: 600; margin-bottom: 5px; }
+select, input[type=file] {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+}
+.choice { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 6px; font-weight: 400; }
+.choice input { margin-top: 4px; }
+button {
+  font: inherit;
+  font-weight: 600;
+  padding: 11px 22px;
+  border-radius: 9px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+button.secondary { background: transparent; color: var(--accent); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+.actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 6px; }
+.step { border-top: 1px solid var(--line); padding: 16px 0; }
+.step:first-child { border-top: 0; padding-top: 0; }
+.step-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.dot {
+  width: 22px; height: 22px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 13px; font-weight: 700; flex: none;
+  background: var(--soft); color: var(--muted);
+}
+.dot.run { border: 3px solid var(--line); border-top-color: var(--accent); background: transparent; animation: spin .8s linear infinite; }
+.dot.ok { background: var(--ok-bg); color: var(--ok); }
+.dot.bad { background: var(--bad-bg); color: var(--bad); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.badge {
+  font-size: 12px; padding: 2px 8px; border-radius: 999px;
+  background: var(--soft); color: var(--muted); white-space: nowrap;
+}
+.note { padding: 9px 12px; border-radius: 8px; margin: 8px 0; }
+.note.ok { background: var(--ok-bg); color: var(--ok); }
+.note.bad { background: var(--bad-bg); color: var(--bad); }
+pre {
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font: 12px/1.45 Menlo, Consolas, monospace;
+  margin: 8px 0;
+}
+pre.text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; }
+code { font: 13px Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+table { border-collapse: collapse; margin: 8px 0; }
+td { padding: 3px 14px 3px 0; vertical-align: top; }
+td:first-child { color: var(--muted); }
+.links { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 6px; }
+a { color: var(--accent); }
+.gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 8px; }
+@media (max-width: 620px) { .gallery { grid-template-columns: 1fr; } }
+figure { margin: 0; }
+.compare { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 10px; }
+.compare > div { min-width: 0; }
+.compare pre { margin-top: 0; }
+@media (max-width: 760px) { .compare { grid-template-columns: 1fr; } }
+figure img, .compare img { width: 100%; border: 1px solid var(--line); border-radius: 8px; display: block; background: var(--soft); }
+figcaption { font-size: 13px; color: var(--muted); margin-top: 5px; }
+figcaption b { color: var(--ink); }
+.hidden { display: none; }
+.warn { font-size: 13px; color: var(--muted); border-left: 3px solid var(--line); padding-left: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>DES — шифрування файлів</h1>
+  <p class="lead">Власна реалізація DES з режимами ECB і CBC. Шифр навчальний: ключ має 56 значущих біт, для захисту реальних даних він не придатний.</p>
+
+  <section class="panel">
+    <h2>1. Файл і параметри</h2>
+    <div class="grid">
+      <div>
+        <div id="drop" class="drop" tabindex="0" role="button" aria-label="Вибрати файл">
+          <div class="big">Перетягніть сюди файл</div>
+          <div class="muted">або натисніть, щоб вибрати: текст, зображення чи будь-який інший файл</div>
+        </div>
+        <input id="fileInput" type="file" class="hidden">
+        <p id="fileInfo" class="muted" style="margin-top:8px"></p>
+      </div>
+      <div>
+        <div class="field">
+          <label for="mode">Режим файлового шифрування</label>
+          <select id="mode">
+            <option value="cbc">CBC — зчеплення блоків, з випадковим IV</option>
+            <option value="ecb">ECB — кожен блок окремо</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="padding">Схема доповнення (padding)</label>
+          <select id="padding">
+            <option value="pkcs7">PKCS#7</option>
+            <option value="pkcs5">PKCS#5</option>
+            <option value="x923">ANSI X9.23</option>
+          </select>
+        </div>
+        <div class="field">
+          <span class="label">Ключ</span>
+          <label class="choice"><input type="radio" name="keysrc" value="gen" checked> Згенерувати новий випадковий ключ</label>
+          <label class="choice"><input type="radio" name="keysrc" value="file"> Зчитати з двійкового файла (8 байтів)</label>
+          <input id="keyInput" type="file" class="hidden">
+          <label class="choice" style="margin-top:8px"><input id="showKey" type="checkbox"> Показати ключ на екрані (демонстраційний режим)</label>
+        </div>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="run" disabled>Запустити</button>
+      <span id="estimate" class="muted"></span>
+    </div>
+  </section>
+
+  <section id="results" class="panel hidden">
+    <h2>2. Результат</h2>
+    <div id="steps"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Розшифрувати готовий контейнер .enc</h2>
+    <p class="muted">Режим, padding та IV програма бере із заголовка контейнера, потрібен лише ключ.</p>
+    <div class="grid">
+      <div class="field">
+        <label for="encInput">Файл контейнера .enc</label>
+        <input id="encInput" type="file">
+      </div>
+      <div class="field">
+        <label for="encKeyInput">Файл ключа (8 байтів)</label>
+        <input id="encKeyInput" type="file">
+      </div>
+    </div>
+    <div class="actions"><button id="decryptRun" class="secondary">Розшифрувати</button></div>
+    <div id="decryptOut"></div>
+  </section>
+</main>
+
+<script>
+const SPEED = 0.17 * 1024 * 1024;
+const $ = (id) => document.getElementById(id);
+const state = { file: null, busy: false };
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of children) {
+    if (child == null) continue;
+    node.append(child.nodeType ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function fileUrl(name, download) {
+  return "/file/" + encodeURIComponent(name) + (download ? "?download=1" : "?t=" + Date.now());
+}
+
+function bytes(n) {
+  if (n < 1024) return n + " Б";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " КБ";
+  return (n / 1024 / 1024).toFixed(2) + " МБ";
+}
+
+function seconds(s) {
+  return s < 10 ? s.toFixed(2) + " с" : s.toFixed(1) + " с";
+}
+
+async function api(url, options) {
+  const response = await fetch(url, options);
+  let data = {};
+  try { data = await response.json(); } catch (error) { data = { error: "Некоректна відповідь програми" }; }
+  if (!response.ok) throw new Error(data.error || "Помилка " + response.status);
+  return data;
+}
+
+function upload(kind, file) {
+  const url = "/api/upload?kind=" + kind + "&name=" + encodeURIComponent(file.name);
+  return api(url, { method: "POST", body: file });
+}
+
+function step(name, params) {
+  return api("/api/step", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(Object.assign({ step: name }, params || {})),
+  });
+}
+
+function keySource() {
+  return document.querySelector("input[name=keysrc]:checked").value;
+}
+
+function refreshControls() {
+  $("keyInput").classList.toggle("hidden", keySource() !== "file");
+  $("run").disabled = state.busy || !state.file;
+  if (state.file) {
+    const pixels = state.file.is_image ? 3 * state.file.preview_bytes : 0;
+    const total = (2 * state.file.size + pixels) / SPEED;
+    $("estimate").textContent = "Орієнтовний час: " + Math.max(1, Math.round(total)) + " с";
+  } else {
+    $("estimate").textContent = "Спочатку виберіть файл";
+  }
+}
+
+async function chooseFile(file) {
+  if (!file || state.busy) return;
+  $("fileInfo").textContent = "Завантаження…";
+  try {
+    const info = await upload("file", file);
+    state.file = info;
+    const drop = $("drop");
+    let text = info.name + " — " + bytes(info.size) + ".";
+    if (info.is_image) {
+      drop.replaceChildren(el("img", { src: fileUrl(info.preview), alt: "Вибране зображення" }));
+      text = info.name + " — " + info.width + "×" + info.height + ", " + bytes(info.size) + ".";
+      if (info.scaled) {
+        text += " Для показу пікселів зображення зменшено до " + info.preview_width + "×" + info.preview_height +
+          ", бо чистий Python шифрує повільно; файл шифрується повністю.";
+      }
+    } else {
+      drop.replaceChildren(
+        el("div", { class: "big", text: info.name }),
+        el("div", { class: "muted", text: "Натисніть або перетягніть, щоб вибрати інший файл" }));
+      text += " Це не зображення, тому кроки з шифруванням пікселів буде пропущено.";
+    }
+    $("fileInfo").textContent = text;
+    $("results").classList.add("hidden");
+  } catch (error) {
+    state.file = null;
+    $("fileInfo").textContent = "Помилка: " + error.message;
+  }
+  refreshControls();
+}
+
+function newStep(title) {
+  const dot = el("span", { class: "dot run" });
+  const head = el("div", { class: "step-head" }, dot, el("h3", { text: title }));
+  const body = el("div");
+  const root = el("div", { class: "step" }, head, body);
+  $("steps").append(root);
+  return {
+    body,
+    badge(text) { head.append(el("span", { class: "badge", text })); },
+    stats(data) {
+      if (data.seconds != null) this.badge("час " + seconds(data.seconds));
+      if (data.peak_mb != null) this.badge("пік пам'яті " + data.peak_mb.toFixed(1) + " МБ");
+    },
+    done(ok) {
+      dot.className = "dot " + (ok ? "ok" : "bad");
+      dot.textContent = ok ? "✓" : "!";
+    },
+    fail(error) {
+      this.done(false);
+      body.append(el("div", { class: "note bad", text: "Помилка: " + error.message }));
+    },
+  };
+}
+
+function rows(pairs) {
+  const table = el("table");
+  for (const [name, value] of pairs) {
+    table.append(el("tr", null, el("td", { text: name }), el("td", null, el("code", { text: String(value) }))));
+  }
+  return table;
+}
+
+function download(name, label) {
+  return el("a", { href: fileUrl(name, true), text: label });
+}
+
+function pane(title, caption, content) {
+  return el("div", null, el("p", null, el("b", { text: title }), caption ? " — " + caption : ""), content);
+}
+
+function content(file, isImage, preview) {
+  if (isImage) return el("img", { src: fileUrl(file), alt: "Вміст файла" });
+  if (preview) return el("pre", { class: "text", text: preview.text + (preview.truncated ? "\n…" : "") });
+  return el("p", { class: "muted", text: "Вміст не можна показати як текст чи зображення; збережіть файл за посиланням." });
+}
+
+function figure(name, title, caption) {
+  return el("figure", null,
+    el("img", { src: fileUrl(name), alt: title }),
+    el("figcaption", null, el("b", { text: title }), caption ? " — " + caption : ""));
+}
+
+async function runAll() {
+  if (state.busy || !state.file) return;
+  state.busy = true;
+  refreshControls();
+  $("results").classList.remove("hidden");
+  $("steps").replaceChildren();
+  const showKey = $("showKey").checked;
+  let card;
+  try {
+    card = newStep("Ключ");
+    let key;
+    if (keySource() === "file") {
+      const file = $("keyInput").files[0];
+      if (!file) throw new Error("Виберіть файл ключа або перемкніться на генерацію нового");
+      await upload("key", file);
+      key = await step("keyinfo", { show_key: showKey });
+      card.body.append(el("p", { text: "Ключ зчитано з двійкового файла " + file.name + "." }));
+    } else {
+      key = await step("genkey", { show_key: showKey });
+      card.body.append(el("p", { text: "Згенеровано 8 випадкових байтів криптографічно стійким генератором і встановлено біти парності." }));
+    }
+    const keyRows = [["довжина", key.length + " байтів"], ["біти парності", key.parity_ok ? "коректні" : "не встановлені"]];
+    if (key.hex) keyRows.push(["ключ (hex)", key.hex]);
+    card.body.append(rows(keyRows), el("div", { class: "links" }, download("key.bin", "Зберегти ключ у файл key.bin")));
+    card.done(true);
+
+    card = newStep("Файлове шифрування у контейнер .enc");
+    const enc = await step("encrypt", { mode: $("mode").value, padding: $("padding").value });
+    card.stats(enc);
+    card.body.append(
+      el("p", { text: "Файл " + bytes(enc.orig_size) + " зашифровано повністю, результат — контейнер " + bytes(enc.size) + "." }),
+      rows([
+        ["алгоритм", enc.header.algorithm],
+        ["режим", enc.header.mode],
+        ["padding", enc.header.padding],
+        ["IV", enc.header.iv || "немає (ECB)"],
+        ["довжина початкових даних", enc.header.orig_length + " байтів"],
+        ["тип початкового файла", enc.header.orig_type],
+      ]),
+      el("p", { class: "muted", text: "Початок контейнера: сигнатура DESENC, версія 01, довжина заголовка (" + enc.header_bytes + " байтів), заголовок JSON, далі шифротекст. Ключа в контейнері немає." }),
+      el("pre", { text: enc.hexdump }),
+      el("p", { class: "muted", text: "Шифротекст (" + enc.cipher_bytes + " байтів), початок у шістнадцятковому вигляді:" }),
+      el("pre", { text: enc.cipher_hexdump }),
+      el("div", { class: "links" }, download("encrypted.enc", "Зберегти контейнер encrypted.enc")));
+    card.done(true);
+
+    card = newStep("Розшифрування і перевірка");
+    const dec = await step("decrypt");
+    card.stats(dec);
+    card.body.append(
+      el("div", { class: "note " + (dec.identical ? "ok" : "bad"),
+        text: dec.identical ? "Відновлений файл збігається з оригіналом байт у байт (" + dec.size + " байтів)." : "Відновлений файл ВІДРІЗНЯЄТЬСЯ від оригіналу." }),
+      el("div", { class: "compare" },
+        pane("Оригінал", state.file.name,
+          content(state.file.preview, state.file.is_image, state.file.text_preview)),
+        pane("Зашифрований", "так шифротекст бачить текстовий редактор",
+          el("pre", { class: "text", text: enc.cipher_text })),
+        pane("Розшифрований", dec.file, content(dec.file, dec.image, dec.text_preview))),
+      el("div", { class: "links" }, download(dec.file, "Зберегти розшифрований файл")));
+    card.done(dec.identical);
+
+    card = newStep("Спроба розшифрувати неправильним ключем");
+    const wrong = await step("wrongkey");
+    const safe = wrong.rejected && !wrong.leftover;
+    card.body.append(
+      el("div", { class: "note " + (safe ? "ok" : "bad"),
+        text: wrong.rejected ? "Програма відмовила: " + wrong.message : wrong.message }),
+      el("p", { class: "muted", text: wrong.leftover ? "На диску залишився частковий файл." : "Частково розшифрований файл на диску не створено." }));
+    card.done(safe);
+
+    if (!state.file.is_image) {
+      $("steps").append(el("div", { class: "step" },
+        el("p", { class: "muted", text: "Кроки з шифруванням пікселів пропущено: вибраний файл не є зображенням." })));
+      card = null;
+      state.busy = false;
+      refreshControls();
+      return;
+    }
+
+    card = newStep("Шифрування пікселів: ECB і CBC");
+    const ecb = await step("pixels", { mode: "ecb" });
+    const gallery = el("div", { class: "gallery" },
+      figure(state.file.preview, "Оригінал", ecb.size[0] + "×" + ecb.size[1]),
+      figure(ecb.file, "ECB", "однакові блоки пікселів дають однакові блоки шифротексту, контури видно"));
+    card.body.append(gallery);
+    const cbc = await step("pixels", { mode: "cbc" });
+    gallery.append(figure(cbc.file, "CBC", "кожен блок залежить від попереднього, структури не видно"));
+    card.stats({ seconds: ecb.seconds + cbc.seconds, peak_mb: Math.max(ecb.peak_mb, cbc.peak_mb) });
+    card.body.append(
+      el("p", { class: "muted", text: "Шифруються лише пікселі; розміри зображення не змінюються, результат — звичайний PNG. IV для CBC: " + cbc.iv + "." }),
+      el("div", { class: "links" },
+        download(ecb.file, "Зберегти ECB"), download(ecb.meta_file, "метадані ECB"),
+        download(cbc.file, "Зберегти CBC"), download(cbc.meta_file, "метадані CBC")));
+    card.done(true);
+
+    card = newStep("Відновлення зображення із зашифрованих пікселів");
+    const back = await step("restore", { mode: "cbc" });
+    card.stats(back);
+    card.body.append(
+      el("div", { class: "note " + (back.identical ? "ok" : "bad"),
+        text: back.identical ? "Пікселі відновлено без втрат: зображення збігається з оригіналом." : "Відновлене зображення відрізняється від оригіналу." }),
+      el("div", { class: "gallery" }, figure(back.file, "Відновлено з CBC", "")));
+    card.done(back.identical);
+  } catch (error) {
+    if (card) card.fail(error);
+  }
+  state.busy = false;
+  refreshControls();
+}
+
+async function decryptContainer() {
+  const out = $("decryptOut");
+  out.replaceChildren();
+  const encFile = $("encInput").files[0];
+  const keyFile = $("encKeyInput").files[0];
+  if (!encFile || !keyFile) {
+    out.append(el("div", { class: "note bad", text: "Виберіть файл контейнера і файл ключа." }));
+    return;
+  }
+  $("decryptRun").disabled = true;
+  out.append(el("p", { class: "muted", text: "Розшифрування…" }));
+  try {
+    const info = await upload("container", encFile);
+    await upload("key", keyFile);
+    const result = await step("decrypt_upload");
+    out.replaceChildren(
+      el("div", { class: "note ok", text: "Розшифровано: відновлено " + result.size + " байтів за " + seconds(result.seconds) + ", пік пам'яті " + result.peak_mb.toFixed(1) + " МБ." }),
+      rows([["режим", info.header.mode], ["padding", info.header.padding], ["IV", info.header.iv || "немає (ECB)"], ["тип файла", info.header.orig_type]]),
+      pane("Розшифрований файл", result.file, content(result.file, result.image, result.text_preview)),
+      el("div", { class: "links" }, download(result.file, "Зберегти розшифрований файл")));
+  } catch (error) {
+    out.replaceChildren(
+      el("div", { class: "note bad", text: "Помилка: " + error.message }),
+      el("p", { class: "muted", text: "Вихідний файл не створено." }));
+  }
+  $("decryptRun").disabled = false;
+}
+
+const drop = $("drop");
+drop.addEventListener("click", () => $("fileInput").click());
+drop.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" || event.key === " ") { event.preventDefault(); $("fileInput").click(); }
+});
+drop.addEventListener("dragover", (event) => { event.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", (event) => {
+  event.preventDefault();
+  drop.classList.remove("over");
+  chooseFile(event.dataTransfer.files[0]);
+});
+window.addEventListener("dragover", (event) => event.preventDefault());
+window.addEventListener("drop", (event) => event.preventDefault());
+$("fileInput").addEventListener("change", (event) => chooseFile(event.target.files[0]));
+document.querySelectorAll("input[name=keysrc]").forEach((radio) => radio.addEventListener("change", refreshControls));
+$("run").addEventListener("click", runAll);
+$("decryptRun").addEventListener("click", decryptContainer);
+refreshControls();
+</script>
+</body>
+</html>

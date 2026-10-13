@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import platform
 import statistics
+import threading
 import time
 import tracemalloc
 from dataclasses import asdict, dataclass, field
@@ -21,8 +22,42 @@ try:
     from Crypto.Cipher import DES as _PyDES
 
     HAVE_PYCRYPTODOME = True
-except Exception:  # pragma: no cover
+except Exception:
     HAVE_PYCRYPTODOME = False
+
+try:
+    import psutil
+except Exception:
+    psutil = None
+
+
+def _rss_mb() -> float:
+    if psutil is not None:
+        return psutil.Process().memory_info().rss / (1 << 20)
+    import resource
+
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / (1 << 20) if platform.system() == "Darwin" else peak / 1024
+
+
+def measure_call(fn, interval: float = 0.02):
+    peak = [_rss_mb()]
+    stop = threading.Event()
+
+    def sample():
+        while not stop.wait(interval):
+            peak[0] = max(peak[0], _rss_mb())
+
+    watcher = threading.Thread(target=sample, daemon=True)
+    watcher.start()
+    start = time.perf_counter()
+    try:
+        result = fn()
+    finally:
+        elapsed = time.perf_counter() - start
+        stop.set()
+        watcher.join()
+    return result, elapsed, max(peak[0], _rss_mb())
 
 
 @dataclass
@@ -252,7 +287,7 @@ def run_study(
     return "\n".join(out)
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     import argparse
 
     ap = argparse.ArgumentParser(description="Бенчмарк власного DES vs PyCryptodome")

@@ -1,5 +1,3 @@
-"""Обов'язковий тест 9: некоректна довжина ключа; генерація/збереження/завантаження ключів."""
-
 import os
 
 import pytest
@@ -48,7 +46,7 @@ def test_des_rejects_wrong_key_length(tables, bad_len):
 
 def test_load_key_parity_check(tmp_path):
     path = str(tmp_path / "np.bin")
-    save_key(bytes(8), path)  # усі нулі -> парність парна, перевірка має впасти
+    save_key(bytes(8), path)
     assert load_key(path) == bytes(8)
     with pytest.raises(KeyError_):
         load_key(path, require_parity=True)

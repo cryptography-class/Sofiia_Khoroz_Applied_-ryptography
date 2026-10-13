@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from descrypto import container, image_demo, keys
-from descrypto.benchmark import benchmark_crypto, run_study
+from descrypto.benchmark import benchmark_crypto, measure_call, run_study
 from descrypto.des_tables import DESTableError, load_tables
 from descrypto.modes import MODES
 from descrypto.padding import SCHEMES
@@ -47,7 +47,7 @@ def cmd_genkey(args) -> int:
         else:
             keys.save_key(key, args.out)
             print(f"Згенеровано ключ DES (8 байтів) і збережено: {args.out}")
-    except keys.KeyError_ as exc:
+    except (keys.KeyError_, OSError) as exc:
         return _fail(str(exc))
     if args.show:
         print(f"  key (hex): {key.hex()}   [демонстраційний вивід]")
@@ -64,15 +64,16 @@ def cmd_encrypt(args) -> int:
     try:
         key = _load_key(args)
         tables = load_tables(args.config)
-        header = container.encrypt_file(
+        header, seconds, peak_mb = measure_call(lambda: container.encrypt_file(
             args.infile, args.outfile, key, args.mode, args.padding, tables,
             buffer_size=args.buffer,
-        )
-    except (keys.KeyError_, DESTableError, container.ContainerError, ValueError) as exc:
+        ))
+    except (keys.KeyError_, DESTableError, container.ContainerError, ValueError, OSError) as exc:
         return _fail(str(exc))
     print(f"Зашифровано -> {args.outfile}")
     print(f"  режим={header['mode']} padding={header['padding']} "
           f"iv={header['iv']} orig_len={header['orig_length']}")
+    print(f"  час={seconds:.2f} с  пік пам'яті={peak_mb:.1f} МБ")
     return 0
 
 
@@ -82,12 +83,13 @@ def cmd_decrypt(args) -> int:
     try:
         key = _load_key(args)
         tables = load_tables(args.config)
-        header = container.decrypt_file(
+        header, seconds, peak_mb = measure_call(lambda: container.decrypt_file(
             args.infile, args.outfile, key, tables, buffer_size=args.buffer,
-        )
-    except (keys.KeyError_, DESTableError, container.ContainerError, ValueError) as exc:
+        ))
+    except (keys.KeyError_, DESTableError, container.ContainerError, ValueError, OSError) as exc:
         return _fail(str(exc))
     print(f"Розшифровано -> {args.outfile}  (відновлено {header['orig_length']} байтів)")
+    print(f"  час={seconds:.2f} с  пік пам'яті={peak_mb:.1f} МБ")
     return 0
 
 

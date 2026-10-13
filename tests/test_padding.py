@@ -1,5 +1,3 @@
-"""Обов'язкові тести 3, 8: кожна схема padding та пошкоджений padding."""
-
 import os
 
 import pytest
@@ -15,7 +13,7 @@ def test_pad_unpad_roundtrip(scheme, length):
     data = os.urandom(length)
     padded = pad(data, 8, scheme)
     assert len(padded) % 8 == 0
-    assert len(padded) > length  # завжди додається щонайменше 1 байт
+    assert len(padded) > length
     assert unpad(padded, 8, scheme) == data
 
 
@@ -23,7 +21,7 @@ def test_pad_unpad_roundtrip(scheme, length):
 def test_full_block_added_when_already_aligned(scheme):
     data = b"A" * 16
     padded = pad(data, 8, scheme)
-    assert len(padded) == 24  # додано повний блок
+    assert len(padded) == 24
 
 
 def test_pkcs5_requires_8_byte_block():
@@ -39,17 +37,17 @@ def test_pkcs7_supports_16_byte_block():
 @pytest.mark.parametrize("scheme", ["pkcs7", "pkcs5"])
 def test_corrupted_pkcs_padding_bytes(scheme):
     padded = bytearray(pad(b"hello", 8, scheme))
-    padded[-2] ^= 0x01  # зіпсувати один із padding-байтів
+    padded[-2] ^= 0x01
     with pytest.raises(PaddingError):
         unpad(bytes(padded), 8, scheme)
 
 
 def test_padding_length_out_of_range():
     block = bytearray(os.urandom(8))
-    block[-1] = 0  # довжина 0 — недопустимо
+    block[-1] = 0
     with pytest.raises(PaddingError):
         unpad(bytes(block), 8, "pkcs7")
-    block[-1] = 9  # більше за розмір блока
+    block[-1] = 9
     with pytest.raises(PaddingError):
         unpad(bytes(block), 8, "pkcs7")
 
@@ -63,7 +61,6 @@ def test_x923_intermediate_bytes_are_random_but_recoverable():
     data = b"abc"
     p1 = pad(data, 8, "x923")
     p2 = pad(data, 8, "x923")
-    # проміжні байти випадкові -> два виклики дають різний padding
     assert p1 != p2
     assert unpad(p1, 8, "x923") == data
     assert p1[-1] == 5 and p2[-1] == 5

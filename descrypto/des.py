@@ -11,13 +11,6 @@ _MASK32 = (1 << 32) - 1
 _MASK48 = (1 << 48) - 1
 
 
-def _permute(value: int, in_bits: int, table) -> int:
-    out = 0
-    for pos in table:
-        out = (out << 1) | ((value >> (in_bits - pos)) & 1)
-    return out
-
-
 def _perm_shifts(in_bits: int, table) -> tuple[tuple[int, int], ...]:
     n = len(table)
     return tuple((n - 1 - i, in_bits - pos) for i, pos in enumerate(table))

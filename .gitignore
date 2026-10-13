@@ -8,3 +8,4 @@ __pycache__/
 /*.dec.*
 .pytest_cache/
 .DS_Store
+gui_output/

@@ -1,5 +1,3 @@
-"""Обов'язкові тести 2, 4-7, 10: режими, межові довжини даних, пошкоджений ciphertext."""
-
 import os
 
 import pytest
@@ -30,7 +28,7 @@ def test_roundtrip_all_lengths(tables, mode, scheme, length):
     data = os.urandom(length)
     iv, ct = encrypt(cipher, data, mode, BLOCK_SIZE, scheme)
     assert len(ct) % BLOCK_SIZE == 0
-    assert len(ct) >= length + 1  # padding завжди додає >= 1 блок
+    assert len(ct) >= length + 1
     out = decrypt(cipher, ct, mode, BLOCK_SIZE, scheme, iv)
     assert out == data
 
@@ -59,7 +57,7 @@ def test_streaming_matches_oneshot(tables, mode):
 def test_cbc_generates_random_iv(tables):
     cipher = DES(os.urandom(8), tables)
     ivs = {encrypt(cipher, b"same data here!!", "cbc", BLOCK_SIZE, "pkcs7")[0] for _ in range(20)}
-    assert len(ivs) == 20  # усі IV різні
+    assert len(ivs) == 20
 
 
 def test_cbc_same_plaintext_different_ciphertext(tables):
@@ -73,14 +71,14 @@ def test_ecb_reveals_patterns(tables):
     cipher = DES(os.urandom(8), tables)
     _, ct = encrypt(cipher, b"BLOCKAAA" * 8, "ecb", BLOCK_SIZE, "pkcs7")
     blocks = {ct[i:i + 8] for i in range(0, 64, 8)}
-    assert len(blocks) == 1  # однакові вхідні блоки -> однакові вихідні
+    assert len(blocks) == 1
 
 
 def test_corrupted_ciphertext_detected_by_padding(tables):
     cipher = DES(os.urandom(8), tables)
     iv, ct = encrypt(cipher, os.urandom(50), "cbc", BLOCK_SIZE, "pkcs7")
     broken = bytearray(ct)
-    broken[-1] ^= 0xFF  # ламаємо останній блок -> некоректний padding
+    broken[-1] ^= 0xFF
     with pytest.raises(PaddingError):
         decrypt(cipher, bytes(broken), "cbc", BLOCK_SIZE, "pkcs7", iv)
 
@@ -104,6 +102,5 @@ def test_parallel_cbc_decrypt_matches(tables):
     cipher = DES(os.urandom(8), tables)
     data = os.urandom(8 * 1000)
     iv, ct = encrypt(cipher, data, "cbc", BLOCK_SIZE, "pkcs7")
-    # прибираємо доданий padding-блок для «сирого» порівняння
     plain = cbc_decrypt_parallel(cipher, ct, iv, BLOCK_SIZE, workers=8)
     assert plain[:len(data)] == data

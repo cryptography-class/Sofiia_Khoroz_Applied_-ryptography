@@ -1,12 +1,3 @@
-"""Обов'язковий тест 14: файл понад 100 МБ у режимі потокового файлового шифрування.
-
-Тест повільний (чистий Python DES). Вмикається змінною середовища:
-    DES_BIG_TEST=1 pytest tests/test_large_file.py
-
-За замовчуванням виконується «середній» варіант (кілька МБ) — він теж перевіряє
-потоковість і сталу пам'ять, лише швидше.
-"""
-
 import os
 import resource
 
@@ -50,5 +41,4 @@ def test_large_file_streaming_roundtrip(tmp_path, tables):
             assert ca == cb
             if not ca:
                 break
-    # Потокова обробка: приріст RSS має бути в десятки МБ, а не в розмір файла.
     assert after - before < max(64, SIZE / (1024 * 1024) * 0.5)

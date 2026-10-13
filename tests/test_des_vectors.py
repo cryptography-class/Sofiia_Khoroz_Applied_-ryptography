@@ -1,12 +1,9 @@
-"""Обов'язковий тест 1: відомі тестові вектори DES + звірка з PyCryptodome (тест 15)."""
-
 import pytest
 
 from descrypto.des import DES, check_key_parity, set_key_parity
 
-# (key_hex, plaintext_hex, ciphertext_hex) — класичні вектори DES.
 KNOWN_VECTORS = [
-    ("133457799BBCDFF1", "0123456789ABCDEF", "85E813540F0AB405"),  # підручниковий приклад
+    ("133457799BBCDFF1", "0123456789ABCDEF", "85E813540F0AB405"),
     ("0000000000000000", "0000000000000000", "8CA64DE9C1B123A7"),
     ("FFFFFFFFFFFFFFFF", "FFFFFFFFFFFFFFFF", "7359B2163E4EDC58"),
     ("3000000000000000", "1000000000000001", "958E6E627A05557B"),
@@ -70,7 +67,6 @@ def test_fast_expand_matches_generic(tables):
 
 
 def test_fast_expand_disabled_for_nonstandard_E(des_key):
-    # Переставлена E -> швидкий шлях має вимкнутись, шифр лишитись коректним.
     import dataclasses
 
     from descrypto.des import DES
@@ -78,7 +74,7 @@ def test_fast_expand_disabled_for_nonstandard_E(des_key):
 
     base = load_tables()
     swapped_E = list(base.E)
-    swapped_E[0], swapped_E[6] = swapped_E[6], swapped_E[0]  # групи 0 і 1 більше не стандартні
+    swapped_E[0], swapped_E[6] = swapped_E[6], swapped_E[0]
     custom = dataclasses.replace(base, E=tuple(swapped_E))
     des = DES(des_key, custom)
     assert des._expand_fast is False

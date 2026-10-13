@@ -122,7 +122,7 @@ def load_tables(path: str | None = None) -> DESTables:
     try:
         with open(path, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
-    except json.JSONDecodeError as exc:  # pragma: no cover
+    except json.JSONDecodeError as exc:
         raise DESTableError(f"Некоректний JSON у {path}: {exc}") from exc
 
     required = ["IP", "FP", "E", "P", "PC1", "PC2", "SHIFTS", "SBOXES"]

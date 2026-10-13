@@ -1,6 +1,3 @@
-"""Обов'язкові тести 12, 13, 16: контейнер .enc, відновлення BMP/PNG/JPEG байт у байт,
-відсутність часткового файла за помилки, невірний ключ під час дешифрування."""
-
 import os
 
 import pytest
@@ -31,7 +28,7 @@ def test_header_contains_required_fields(tmp_path, sample_images, tables):
     for field in ("algorithm", "mode", "padding", "iv", "orig_type", "orig_length", "tag"):
         assert field in h
     assert h["algorithm"] == "DES"
-    assert h["tag"] is None  # DES не має GCM-тега
+    assert h["tag"] is None
     assert len(bytes.fromhex(h["iv"])) == 8
 
 

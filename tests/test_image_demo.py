@@ -1,6 +1,3 @@
-"""Демонстраційне шифрування пікселів: розміри незмінні, результат — коректне зображення,
-оборотність, ECB зберігає візуальні структури."""
-
 import pytest
 
 from descrypto import image_demo
@@ -20,13 +17,12 @@ def test_pixel_demo_roundtrip(tmp_path, sample_images, mode, ext):
     image_demo.decrypt_pixels(enc, dec, key)
 
     with PIL.open(src) as a, PIL.open(enc) as b, PIL.open(dec) as c:
-        assert a.size == b.size == c.size  # розміри незмінні
-        assert a.convert("RGB").tobytes() == c.convert("RGB").tobytes()  # оборотність
-        assert b.convert("RGB").tobytes() != a.convert("RGB").tobytes()  # реально зашифровано
+        assert a.size == b.size == c.size
+        assert a.convert("RGB").tobytes() == c.convert("RGB").tobytes()
+        assert b.convert("RGB").tobytes() != a.convert("RGB").tobytes()
 
 
 def test_ecb_pixel_demo_preserves_structure(tmp_path):
-    # Велика однотонна ділянка -> в ECB дає повторювані блоки шифротексту.
     im = PIL.new("RGB", (64, 64), (200, 120, 40))
     src = str(tmp_path / "flat.bmp")
     im.save(src)
@@ -36,4 +32,4 @@ def test_ecb_pixel_demo_preserves_structure(tmp_path):
     with PIL.open(enc) as b:
         raw = b.convert("RGB").tobytes()
     blocks = {raw[i:i + 24] for i in range(0, 24 * 40, 24)}
-    assert len(blocks) < 5  # структура (однорідність) збережена
+    assert len(blocks) < 5

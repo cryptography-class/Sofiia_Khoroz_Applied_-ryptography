@@ -1,5 +1,3 @@
-"""Перевірка завантаження та валідації таблиць DES із зовнішнього файла."""
-
 import json
 
 import pytest
@@ -59,7 +57,7 @@ def test_p_value_out_of_range(tmp_path):
 
 def test_expansion_bad_multiplicity(tmp_path):
     raw = _load_raw()
-    raw["E"][0] = raw["E"][1]  # ламає кратність
+    raw["E"][0] = raw["E"][1]
     with pytest.raises(DESTableError):
         load_tables(_write(tmp_path, raw))
 
@@ -73,7 +71,7 @@ def test_sbox_row_not_permutation(tmp_path):
 
 def test_shifts_bad_sum(tmp_path):
     raw = _load_raw()
-    raw["SHIFTS"][0] = 2  # сума стане 29
+    raw["SHIFTS"][0] = 2
     with pytest.raises(DESTableError, match="28"):
         load_tables(_write(tmp_path, raw))
 
