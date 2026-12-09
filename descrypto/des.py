@@ -57,6 +57,35 @@ def check_key_parity(key: bytes) -> bool:
     return all(bin(byte).count("1") % 2 == 1 for byte in key)
 
 
+WEAK_KEYS = tuple(bytes.fromhex(k) for k in (
+    "0101010101010101", "FEFEFEFEFEFEFEFE", "E0E0E0E0F1F1F1F1", "1F1F1F1F0E0E0E0E",
+))
+
+SEMI_WEAK_KEY_PAIRS = tuple((bytes.fromhex(a), bytes.fromhex(b)) for a, b in (
+    ("01FE01FE01FE01FE", "FE01FE01FE01FE01"),
+    ("1FE01FE00EF10EF1", "E01FE01FF10EF10E"),
+    ("01E001E001F101F1", "E001E001F101F101"),
+    ("1FFE1FFE0EFE0EFE", "FE1FFE1FFE0EFE0E"),
+    ("011F011F010E010E", "1F011F010E010E01"),
+    ("E0FEE0FEF1FEF1FE", "FEE0FEE0FEF1FEF1"),
+))
+
+_UNSAFE_KEYS = frozenset(WEAK_KEYS) | frozenset(k for pair in SEMI_WEAK_KEY_PAIRS for k in pair)
+
+
+def weak_key_kind(key: bytes) -> str | None:
+    normalized = set_key_parity(key)
+    if normalized in WEAK_KEYS:
+        return "weak"
+    if normalized in _UNSAFE_KEYS:
+        return "semi-weak"
+    return None
+
+
+def is_weak_key(key: bytes) -> bool:
+    return weak_key_kind(key) is not None
+
+
 class DES:
     def __init__(self, key: bytes, tables: DESTables | None = None):
         if not isinstance(key, (bytes, bytearray)):
@@ -113,6 +142,10 @@ class DES:
     @property
     def round_keys(self) -> tuple[int, ...]:
         return tuple(self._round_keys)
+
+    def wipe(self) -> None:
+        self._round_keys[:] = [0] * len(self._round_keys)
+        self._round_keys_rev[:] = [0] * len(self._round_keys_rev)
 
     def _feistel(self, r: int, subkey: int) -> int:
         x = (_fast_expand(r) if self._expand_fast else _apply_perm(r, self._e)) ^ subkey

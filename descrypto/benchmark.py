@@ -8,8 +8,9 @@ import time
 import tracemalloc
 from dataclasses import asdict, dataclass, field
 
-from .des import BLOCK_SIZE, DES
+from . import ciphers, gcm
 from .des_tables import load_tables
+from .keys import generate_key
 from .modes import (
     cbc_decrypt_parallel,
     decrypt,
@@ -19,11 +20,14 @@ from .modes import (
 )
 
 try:
+    from Crypto.Cipher import AES as _PyAES
     from Crypto.Cipher import DES as _PyDES
 
     HAVE_PYCRYPTODOME = True
 except Exception:
     HAVE_PYCRYPTODOME = False
+
+LIBRARY = {"DES": "_PyDES", "AES": "_PyAES"}
 
 try:
     import psutil
@@ -75,7 +79,7 @@ class RunStats:
 
     def as_row(self) -> str:
         return (
-            f"{self.label:<34} n={self.runs}  "
+            f"{self.label:<42} n={self.runs}  "
             f"median={self.median_s*1e3:8.2f} ms  "
             f"min={self.min_s*1e3:8.2f}  max={self.max_s*1e3:8.2f}  "
             f"{self.throughput_mbps:7.2f} MB/s  peak={self.peak_ram_mb:6.2f} MB"
@@ -143,72 +147,99 @@ def _stats(label, samples, data_mb, threads, buffer_bytes, peak_ram_mb) -> RunSt
     )
 
 
+def _library_cipher(algorithm: str, key: bytes, mode: str, iv: bytes):
+    lib = globals()[LIBRARY[algorithm]]
+    if mode == "ecb":
+        return lib.new(key, lib.MODE_ECB)
+    if mode == "cbc":
+        return lib.new(key, lib.MODE_CBC, iv=iv)
+    return lib.new(key, lib.MODE_GCM, nonce=iv)
+
+
+def _library_runs(algorithm, key, mode, iv, data, ct, tag, block, runs):
+    def lib_enc():
+        c = _library_cipher(algorithm, key, mode, iv)
+        if mode == "gcm":
+            c.encrypt_and_digest(data)
+        else:
+            pad_len = block - (len(data) % block)
+            c.encrypt(data + bytes([pad_len]) * pad_len)
+
+    def lib_dec():
+        c = _library_cipher(algorithm, key, mode, iv)
+        if mode == "gcm":
+            c.decrypt_and_verify(ct, tag)
+        else:
+            c.decrypt(ct)
+
+    return _time_runs(lib_enc, runs), _peak_ram_mb(lib_enc), _time_runs(lib_dec, runs), _peak_ram_mb(lib_dec)
+
+
 def benchmark_crypto(
     size_bytes: int = 1 << 20,
     runs: int = 5,
     mode: str = "cbc",
     buffer_bytes: int = 1 << 20,
     workers: int = 4,
+    algorithm: str = "DES",
 ) -> BenchmarkReport:
-    tables = load_tables()
-    key = os.urandom(BLOCK_SIZE)
+    name, key_size = ciphers.parse_algorithm(algorithm)
+    name, mode, _ = ciphers.check_params(name, mode, "pkcs7")
+    key = generate_key(algorithm=algorithm if key_size else "AES-128")
+    title = ciphers.label(name, len(key))
+    block = ciphers.BLOCK_SIZES[name]
     data = os.urandom(size_bytes)
     data_mb = size_bytes / (1 << 20)
     report = BenchmarkReport(environment=_environment(buffer_bytes, 1))
+    report.environment["algorithm"] = title
 
-    own = DES(key, tables)
-    iv = os.urandom(BLOCK_SIZE)
+    own = ciphers.make_cipher(name, key, load_tables() if name == "DES" else None)
+    iv = os.urandom(gcm.NONCE_SIZE if mode == "gcm" else block)
 
-    enc_samples = _time_runs(lambda: encrypt(own, data, mode, BLOCK_SIZE, "pkcs7", iv), runs)
-    enc_peak = _peak_ram_mb(lambda: encrypt(own, data, mode, BLOCK_SIZE, "pkcs7", iv))
-    report.results.append(
-        _stats(f"own DES {mode} encrypt (sequential)", enc_samples, data_mb, 1, buffer_bytes, enc_peak)
-    )
+    if mode == "gcm":
+        encrypt_own = lambda: gcm.encrypt(own, data, iv)
+        _, ct, tag = encrypt_own()
+        decrypt_own = lambda: gcm.decrypt(own, iv, ct, tag)
+    else:
+        encrypt_own = lambda: encrypt(own, data, mode, block, "pkcs7", iv)
+        ct, tag = encrypt_own()[1], None
+        decrypt_own = lambda: decrypt(own, ct, mode, block, "pkcs7", iv)
 
-    ct = encrypt(own, data, mode, BLOCK_SIZE, "pkcs7", iv)[1]
-    dec_samples = _time_runs(lambda: decrypt(own, ct, mode, BLOCK_SIZE, "pkcs7", iv), runs)
-    dec_peak = _peak_ram_mb(lambda: decrypt(own, ct, mode, BLOCK_SIZE, "pkcs7", iv))
-    report.results.append(
-        _stats(f"own DES {mode} decrypt (sequential)", dec_samples, data_mb, 1, buffer_bytes, dec_peak)
-    )
+    for action, fn in (("encrypt", encrypt_own), ("decrypt", decrypt_own)):
+        report.results.append(
+            _stats(f"own {title} {mode} {action} (sequential)", _time_runs(fn, runs),
+                   data_mb, 1, buffer_bytes, _peak_ram_mb(fn))
+        )
 
-    aligned = data[: (len(data) // BLOCK_SIZE) * BLOCK_SIZE]
+    aligned = data[: (len(data) // block) * block]
+    aligned_mb = len(aligned) / (1 << 20)
     if mode == "ecb":
-        par_enc_samples = _time_runs(
-            lambda: ecb_encrypt_parallel(own, aligned, BLOCK_SIZE, workers), runs
-        )
+        par_enc_samples = _time_runs(lambda: ecb_encrypt_parallel(own, aligned, block, workers), runs)
         report.results.append(
-            _stats(f"own DES ecb encrypt (parallel x{workers})", par_enc_samples,
-                   len(aligned) / (1 << 20), workers, buffer_bytes, 0.0)
+            _stats(f"own {title} ecb encrypt (parallel x{workers})", par_enc_samples,
+                   aligned_mb, workers, buffer_bytes, 0.0)
         )
-        ct_aligned = ecb_encrypt_parallel(own, aligned, BLOCK_SIZE, workers)
-        par_dec_samples = _time_runs(
-            lambda: ecb_decrypt_parallel(own, ct_aligned, BLOCK_SIZE, workers), runs
-        )
+        ct_aligned = ecb_encrypt_parallel(own, aligned, block, workers)
+        par_dec_samples = _time_runs(lambda: ecb_decrypt_parallel(own, ct_aligned, block, workers), runs)
         report.results.append(
-            _stats(f"own DES ecb decrypt (parallel x{workers})", par_dec_samples,
-                   len(aligned) / (1 << 20), workers, buffer_bytes, 0.0)
+            _stats(f"own {title} ecb decrypt (parallel x{workers})", par_dec_samples,
+                   aligned_mb, workers, buffer_bytes, 0.0)
         )
     elif mode == "cbc":
-        ct_aligned = encrypt(own, aligned, "cbc", BLOCK_SIZE, "pkcs7", iv)[1][:-BLOCK_SIZE]
-        par_dec_samples = _time_runs(
-            lambda: cbc_decrypt_parallel(own, ct_aligned, iv, BLOCK_SIZE, workers), runs
-        )
+        ct_aligned = encrypt(own, aligned, "cbc", block, "pkcs7", iv)[1][:-block]
+        par_dec_samples = _time_runs(lambda: cbc_decrypt_parallel(own, ct_aligned, iv, block, workers), runs)
         report.results.append(
-            _stats(f"own DES cbc decrypt (parallel x{workers})", par_dec_samples,
+            _stats(f"own {title} cbc decrypt (parallel x{workers})", par_dec_samples,
                    len(ct_aligned) / (1 << 20), workers, buffer_bytes, 0.0)
         )
 
     if HAVE_PYCRYPTODOME:
-        def _lib_enc():
-            c = _PyDES.new(key, _PyDES.MODE_CBC if mode == "cbc" else _PyDES.MODE_ECB, iv=iv) \
-                if mode == "cbc" else _PyDES.new(key, _PyDES.MODE_ECB)
-            pad_len = 8 - (len(data) % 8) or 8
-            c.encrypt(data + bytes([pad_len]) * pad_len)
-
-        lib_samples = _time_runs(_lib_enc, runs)
+        enc_s, enc_peak, dec_s, dec_peak = _library_runs(name, key, mode, iv, data, ct, tag, block, runs)
         report.results.append(
-            _stats(f"pycryptodome DES {mode} encrypt", lib_samples, data_mb, 1, buffer_bytes, 0.0)
+            _stats(f"pycryptodome {title} {mode} encrypt", enc_s, data_mb, 1, buffer_bytes, enc_peak)
+        )
+        report.results.append(
+            _stats(f"pycryptodome {title} {mode} decrypt", dec_s, data_mb, 1, buffer_bytes, dec_peak)
         )
 
     return report
@@ -220,16 +251,19 @@ def benchmark_file(
     mode: str = "cbc",
     buffer_bytes: int = 1 << 20,
     tmp_dir: str | None = None,
+    algorithm: str = "DES",
 ) -> BenchmarkReport:
     import tempfile
 
     from .container import decrypt_file, encrypt_file
-    from .des_tables import load_tables
 
-    tables = load_tables()
-    key = os.urandom(BLOCK_SIZE)
+    name, key_size = ciphers.parse_algorithm(algorithm)
+    tables = load_tables() if name == "DES" else None
+    key = generate_key(algorithm=algorithm if key_size else "AES-128")
+    title = ciphers.label(name, len(key))
     data_mb = size_bytes / (1 << 20)
     report = BenchmarkReport(environment=_environment(buffer_bytes, 1))
+    report.environment["algorithm"] = title
 
     workdir = tempfile.mkdtemp(prefix="des_study_", dir=tmp_dir)
     src = os.path.join(workdir, "src.bin")
@@ -245,14 +279,16 @@ def benchmark_file(
 
     try:
         full_enc = _time_runs(
-            lambda: encrypt_file(src, enc, key, mode, "pkcs7", tables, buffer_size=buffer_bytes),
+            lambda: encrypt_file(src, enc, key, mode, "pkcs7", tables, buffer_size=buffer_bytes,
+                                 algorithm=name),
             runs,
         )
         full_enc_peak = _peak_ram_mb(
-            lambda: encrypt_file(src, enc, key, mode, "pkcs7", tables, buffer_size=buffer_bytes)
+            lambda: encrypt_file(src, enc, key, mode, "pkcs7", tables, buffer_size=buffer_bytes,
+                                 algorithm=name)
         )
         report.results.append(
-            _stats(f"own file encrypt ({mode}) full", full_enc, data_mb, 1, buffer_bytes, full_enc_peak)
+            _stats(f"own {title} file encrypt ({mode}) full", full_enc, data_mb, 1, buffer_bytes, full_enc_peak)
         )
         full_dec = _time_runs(
             lambda: decrypt_file(enc, dec, key, tables, buffer_size=buffer_bytes),
@@ -262,7 +298,7 @@ def benchmark_file(
             lambda: decrypt_file(enc, dec, key, tables, buffer_size=buffer_bytes)
         )
         report.results.append(
-            _stats(f"own file decrypt ({mode}) full", full_dec, data_mb, 1, buffer_bytes, full_dec_peak)
+            _stats(f"own {title} file decrypt ({mode}) full", full_dec, data_mb, 1, buffer_bytes, full_dec_peak)
         )
     finally:
         for p in (src, enc, dec):
@@ -278,22 +314,25 @@ def run_study(
     mode: str = "cbc",
     buffer_bytes: int = 1 << 20,
     workers: int = 4,
+    algorithm: str = "DES",
 ) -> str:
     out = []
     for size_mb in sizes_mb:
-        out.append(f"\n########## {size_mb} МБ ##########")
-        out.append(benchmark_crypto(int(size_mb * (1 << 20)), runs, mode, buffer_bytes, workers).to_text())
-        out.append(benchmark_file(int(size_mb * (1 << 20)), runs, mode, buffer_bytes).to_text())
+        size = int(size_mb * (1 << 20))
+        out.append(f"\n########## {algorithm} {size_mb} МБ ##########")
+        out.append(benchmark_crypto(size, runs, mode, buffer_bytes, workers, algorithm).to_text())
+        out.append(benchmark_file(size, runs, mode, buffer_bytes, algorithm=algorithm).to_text())
     return "\n".join(out)
 
 
 if __name__ == "__main__":
     import argparse
 
-    ap = argparse.ArgumentParser(description="Бенчмарк власного DES vs PyCryptodome")
+    ap = argparse.ArgumentParser(description="Бенчмарк власних DES/AES vs PyCryptodome")
     ap.add_argument("--size-mb", type=float, default=1.0)
     ap.add_argument("--runs", type=int, default=5)
-    ap.add_argument("--mode", choices=("ecb", "cbc"), default="cbc")
+    ap.add_argument("--mode", choices=("ecb", "cbc", "gcm"), default="cbc")
+    ap.add_argument("--algorithm", choices=ciphers.VARIANTS, default="DES")
     args = ap.parse_args()
-    rep = benchmark_crypto(int(args.size_mb * (1 << 20)), args.runs, args.mode)
+    rep = benchmark_crypto(int(args.size_mb * (1 << 20)), args.runs, args.mode, algorithm=args.algorithm)
     print(rep.to_text())
