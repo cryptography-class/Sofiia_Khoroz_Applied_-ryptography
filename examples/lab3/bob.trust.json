@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "name": "Alice",
+      "key_id": "9bd46c37da49286b443fb2132318c617ca5051ca1dbad78c226cdc34bf88dad0",
+      "profile": 1,
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAb6+Qrh9IkL4S20bYKoWc62jwqJ22B+EPNstlfNsLQcI=\n-----END PUBLIC KEY-----",
+      "added_at": 1796713282
+    }
+  ]
+}

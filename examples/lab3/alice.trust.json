@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "name": "Bob",
+      "key_id": "3289b131494b68670076795ecae8b91d5211693d8966ac857987f0fab708de37",
+      "profile": 1,
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEARmuUrj1n6JLN0Z+AfqgJ3Vp6cTZmGM6//zn5ObwNf7c=\n-----END PUBLIC KEY-----",
+      "added_at": 1796713282
+    }
+  ]
+}
