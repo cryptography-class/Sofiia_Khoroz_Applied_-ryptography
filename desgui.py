@@ -14,13 +14,14 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from PIL import Image
+try:
+    from PIL import Image
+except ModuleNotFoundError:
+    sys.exit("Не знайдено бібліотеку Pillow. Запустіть програму через віртуальне середовище: .venv/bin/python desgui.py")
 
-from descrypto import container, image_demo, keys
+from descrypto import ciphers, compare, container, image_demo, keys
 from descrypto.benchmark import measure_call
-from descrypto.des import KEY_SIZE, check_key_parity
-from descrypto.modes import MODES
-from descrypto.padding import SCHEMES
+from descrypto.des import check_key_parity
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 INDEX_PATH = os.path.join(ROOT, "gui", "index.html")
@@ -89,7 +90,7 @@ def _viewable_image(path: str) -> bool:
 
 class App:
     def __init__(self):
-        self.workdir = tempfile.mkdtemp(prefix="des_gui_")
+        self.workdir = tempfile.mkdtemp(prefix="crypto_gui_")
         self.lock = threading.Lock()
         self.input_name = None
         self.source_name = None
@@ -100,10 +101,25 @@ class App:
     def path(self, name: str) -> str:
         return os.path.join(self.workdir, name)
 
-    def _key(self) -> bytes:
+    def _key(self, params: dict | None = None) -> bytes:
         if not os.path.isfile(self.path("key.bin")):
             raise GuiError("Спочатку згенеруйте або завантажте ключ")
-        return keys.load_key(self.path("key.bin"))
+        key = keys.load_key(self.path("key.bin"), algorithm=None)
+        if params is not None:
+            algorithm, size = self._variant(params)
+            if (size and len(key) != size) or algorithm != ciphers.algorithm_for_key(key):
+                raise GuiError(
+                    f"Ключ має {len(key)} байтів ({ciphers.label(ciphers.algorithm_for_key(key), len(key))}), "
+                    f"а вибрано {params.get('algorithm')}: згенеруйте новий ключ або виберіть інший файл"
+                )
+        return key
+
+    @staticmethod
+    def _variant(params: dict) -> tuple[str, int | None]:
+        try:
+            return ciphers.parse_algorithm(params.get("algorithm") or "DES")
+        except ValueError as exc:
+            raise GuiError(str(exc)) from exc
 
     def _input(self) -> str:
         if not self.input_name:
@@ -111,9 +127,11 @@ class App:
         return self.path(self.input_name)
 
     def _key_info(self, key: bytes, show: bool) -> dict:
+        algorithm = ciphers.algorithm_for_key(key)
         return {
+            "algorithm": ciphers.label(algorithm, len(key)),
             "length": len(key),
-            "parity_ok": check_key_parity(key),
+            "parity_ok": check_key_parity(key) if algorithm == "DES" else None,
             "hex": key.hex() if show else None,
             "file": "key.bin",
         }
@@ -125,7 +143,73 @@ class App:
             return self._save_key(tmp_path)
         if kind == "container":
             return self._save_container(tmp_path)
+        if kind == "vault":
+            return self._save_vault(tmp_path)
         raise GuiError(f"Невідомий тип завантаження: {kind!r}")
+
+    def _save_vault(self, tmp_path: str) -> dict:
+        with open(tmp_path, "rb") as fh:
+            blob = fh.read()
+        if len(blob) in (8, 16, 24, 32):
+            raise GuiError(
+                f"Це звичайний ключ ({len(blob)} байтів, як key.bin), а не сховище під паролем: "
+                "виберіть «Зчитати з двійкового файла» або збережіть key.enc кнопкою «Зберегти сховище key.enc»"
+            )
+        if not blob.startswith(keys._KS_MAGIC) or len(blob) - keys._KS_OVERHEAD not in (8, 16, 24, 32):
+            raise GuiError("Це не файл сховища ключа (очікується сигнатура DESKS1 і довжина 78/86/94/102 байти)")
+        os.replace(tmp_path, self.path("vault_upload.enc"))
+        return {"size": len(blob)}
+
+    @staticmethod
+    def _password(params: dict) -> str:
+        password = str(params.get("password") or "")
+        if not password:
+            raise GuiError("Введіть пароль до сховища ключа")
+        return password
+
+    def step_vaultopen(self, params: dict) -> dict:
+        if not os.path.isfile(self.path("vault_upload.enc")):
+            raise GuiError("Спочатку виберіть файл сховища ключа")
+        key = keys.load_key_encrypted(self.path("vault_upload.enc"), self._password(params))
+        keys.save_key(key, self.path("key.bin"))
+        return self._key_info(key, bool(params.get("show_key")))
+
+    def step_vault(self, params: dict) -> dict:
+        password = self._password(params)
+        key = self._key()
+        path = self.path("key.enc")
+        keys.save_key_encrypted(key, path, password)
+        with open(path, "rb") as fh:
+            blob = fh.read()
+        magic = len(keys._KS_MAGIC)
+        parts = [
+            ("сигнатура", blob[:magic]),
+            ("salt (для scrypt)", blob[magic : magic + 16]),
+            ("nonce", blob[magic + 16 : magic + 32]),
+            ("зашифрований ключ", blob[magic + 32 : magic + 32 + len(key)]),
+            ("HMAC-SHA256", blob[magic + 32 + len(key) :]),
+        ]
+
+        def attempt(file_path: str, pw: str) -> dict:
+            try:
+                ok = keys.load_key_encrypted(file_path, pw) == key
+                return {"opened": True, "matches": ok, "error": None}
+            except ValueError as exc:
+                return {"opened": False, "matches": False, "error": str(exc)}
+
+        tampered = self.path("key_tampered.enc")
+        broken = bytearray(blob)
+        broken[magic + 32] ^= 0x01
+        with open(tampered, "wb") as fh:
+            fh.write(broken)
+        return {
+            "file": "key.enc",
+            "size": len(blob),
+            "parts": [{"name": n, "length": len(b), "hex": b.hex()} for n, b in parts],
+            "right_password": attempt(path, password),
+            "wrong_password": attempt(path, password + "x"),
+            "tampered": attempt(tampered, password),
+        }
 
     def _save_file(self, name: str, tmp_path: str) -> dict:
         try:
@@ -165,10 +249,21 @@ class App:
 
     def _save_key(self, tmp_path: str) -> dict:
         size = os.path.getsize(tmp_path)
-        if size != KEY_SIZE:
+        if size not in (8, 16, 24, 32):
+            with open(tmp_path, "rb") as fh:
+                head = fh.read(len(keys._KS_MAGIC))
+            if head == keys._KS_MAGIC and size - keys._KS_OVERHEAD in (8, 16, 24, 32):
+                raise GuiError(
+                    f"Це сховище ключа під паролем (сигнатура DESKS1, {size} байтів), а не сам ключ: "
+                    "угорі сторінки виберіть «Відкрити сховище ключа під паролем (.enc)», введіть пароль, "
+                    "збережіть ключ кнопкою «Зберегти ключ у файл key.bin» і виберіть тут key.bin"
+                )
             raise GuiError(
-                f"Некоректна довжина ключа: {size} байтів (потрібно {KEY_SIZE})"
+                f"Некоректна довжина ключа: {size} байтів (потрібно 8 для DES або 16/24/32 для AES)"
             )
+        if size == 8:
+            with open(tmp_path, "rb") as fh:
+                keys.check_not_weak(fh.read())
         os.replace(tmp_path, self.path("key.bin"))
         return self._key_info(self._key(), False)
 
@@ -185,7 +280,8 @@ class App:
             return handler(params)
 
     def step_genkey(self, params: dict) -> dict:
-        key = keys.generate_key()
+        algorithm, size = self._variant(params)
+        key = keys.generate_key(algorithm=ciphers.label(algorithm, size or 16))
         keys.save_key(key, self.path("key.bin"))
         return self._key_info(key, bool(params.get("show_key")))
 
@@ -193,17 +289,19 @@ class App:
         return self._key_info(self._key(), bool(params.get("show_key")))
 
     def step_encrypt(self, params: dict) -> dict:
-        mode = str(params.get("mode", "cbc")).lower()
-        padding = str(params.get("padding", "pkcs7")).lower()
-        if mode not in MODES:
-            raise GuiError(f"Режим має бути одним із {MODES}")
-        if padding not in SCHEMES:
-            raise GuiError(f"Padding має бути одним із {SCHEMES}")
-        src, key = self._input(), self._key()
+        try:
+            algorithm, mode, padding = ciphers.check_params(
+                self._variant(params)[0], params.get("mode", "cbc"), params.get("padding", "pkcs7")
+            )
+        except ValueError as exc:
+            raise GuiError(str(exc)) from exc
+        src, key = self._input(), self._key(params)
         out = self.path("encrypted.enc")
-        header, seconds, peak_mb = measure_call(
-            lambda: container.encrypt_file(src, out, key, mode, padding)
+        header, own = compare.measure(
+            lambda: container.encrypt_file(src, out, key, mode, padding, algorithm=algorithm),
+            os.path.getsize(src),
         )
+        versus = compare.compare_encrypt(src, out, self.path("library.enc"), key, own)
         with open(out, "rb") as fh:
             head = fh.read(HEXDUMP_BYTES)
             header_bytes = int.from_bytes(head[7:9], "big")
@@ -215,12 +313,13 @@ class App:
             "header_bytes": header_bytes,
             "cipher_hexdump": _hexdump(cipher[:HEXDUMP_BYTES]),
             "cipher_text": _raw_text(cipher),
-            "cipher_bytes": os.path.getsize(out) - 9 - header_bytes,
+            "cipher_bytes": os.path.getsize(out) - 9 - header_bytes - header["tag_length"],
             "size": os.path.getsize(out),
             "orig_size": os.path.getsize(src),
             "hexdump": _hexdump(head),
-            "seconds": seconds,
-            "peak_mb": peak_mb,
+            "seconds": own["seconds"],
+            "peak_mb": own["peak_mb"],
+            "compare": versus,
         }
 
     def step_decrypt(self, params: dict) -> dict:
@@ -229,17 +328,19 @@ class App:
         if not os.path.isfile(enc):
             raise GuiError("Спочатку зашифруйте файл")
         name = "decrypted" + os.path.splitext(src)[1]
-        header, seconds, peak_mb = measure_call(
-            lambda: container.decrypt_file(enc, self.path(name), key)
+        header, own = compare.measure(
+            lambda: container.decrypt_file(enc, self.path(name), key), os.path.getsize(src)
         )
+        versus = compare.compare_decrypt(enc, self.path(name), self.path("library" + os.path.splitext(src)[1]), key, own)
         return {
             "file": name,
             "text_preview": _text_preview(self.path(name)),
             "image": _viewable_image(self.path(name)),
             "size": header["orig_length"],
             "identical": filecmp.cmp(src, self.path(name), shallow=False),
-            "seconds": seconds,
-            "peak_mb": peak_mb,
+            "seconds": own["seconds"],
+            "peak_mb": own["peak_mb"],
+            "compare": versus,
         }
 
     def step_wrongkey(self, params: dict) -> dict:
@@ -247,9 +348,10 @@ class App:
         if not os.path.isfile(enc):
             raise GuiError("Спочатку зашифруйте файл")
         good = self._key()
-        wrong = keys.generate_key()
+        variant = ciphers.label(ciphers.algorithm_for_key(good), len(good))
+        wrong = keys.generate_key(algorithm=variant)
         while wrong == good:
-            wrong = keys.generate_key()
+            wrong = keys.generate_key(algorithm=variant)
         out = self.path("wrong_key_output.bin")
         try:
             container.decrypt_file(enc, out, wrong)
@@ -262,18 +364,52 @@ class App:
             os.remove(out)
         return {"rejected": rejected, "message": message, "leftover": leftover}
 
+    def step_tamper(self, params: dict) -> dict:
+        enc = self.path("encrypted.enc")
+        if not os.path.isfile(enc):
+            raise GuiError("Спочатку зашифруйте файл")
+        header = container.read_header(enc)
+        with open(enc, "rb") as fh:
+            blob = bytearray(fh.read())
+        start = 9 + int.from_bytes(blob[7:9], "big")
+        body = len(blob) - start - header["tag_length"]
+        position = start + max(0, body // 2 - 1)
+        blob[position] ^= 0x01
+        broken = self.path("tampered.enc")
+        with open(broken, "wb") as fh:
+            fh.write(blob)
+        out = self.path("tampered_output.bin")
+        try:
+            container.decrypt_file(broken, out, self._key())
+        except ValueError as exc:
+            rejected, message = True, str(exc)
+        else:
+            rejected, message = False, "Зміну не виявлено: файл розшифровано, але його вміст пошкоджено"
+        leftover = os.path.exists(out + ".part")
+        for path in (out, broken):
+            if os.path.exists(path):
+                os.remove(path)
+        return {
+            "mode": header["mode"],
+            "offset": position - start,
+            "rejected": rejected,
+            "message": message,
+            "leftover": leftover,
+        }
+
     def step_pixels(self, params: dict) -> dict:
         mode = str(params.get("mode", "ecb")).lower()
-        if mode not in MODES:
-            raise GuiError(f"Режим має бути одним із {MODES}")
+        if mode not in image_demo.DEMO_MODES:
+            raise GuiError(f"Шифрування пікселів підтримує лише режими {image_demo.DEMO_MODES}")
         self._input()
         if not os.path.isfile(self.path("preview.png")):
             raise GuiError("Шифрування пікселів доступне лише для зображень")
-        key = self._key()
+        key = self._key(params)
+        algorithm = ciphers.algorithm_for_key(key)
         name = f"pixels_{mode}.png"
         meta, seconds, peak_mb = measure_call(
             lambda: image_demo.encrypt_pixels(
-                self.path("preview.png"), self.path(name), key, mode
+                self.path("preview.png"), self.path(name), key, mode, algorithm=algorithm
             )
         )
         with Image.open(self.path(name)) as im:
@@ -315,23 +451,25 @@ class App:
         key = self._key()
         header = container.read_header(enc)
         name = "result" + _safe_ext("x" + str(header.get("orig_type") or ""), ".bin")
-        header, seconds, peak_mb = measure_call(
-            lambda: container.decrypt_file(enc, self.path(name), key)
+        header, own = compare.measure(
+            lambda: container.decrypt_file(enc, self.path(name), key), header["orig_length"]
         )
+        versus = compare.compare_decrypt(enc, self.path(name), self.path("library_" + name), key, own)
         return {
             "file": name,
             "text_preview": _text_preview(self.path(name)),
             "image": _viewable_image(self.path(name)),
             "header": header,
             "size": header["orig_length"],
-            "seconds": seconds,
-            "peak_mb": peak_mb,
+            "seconds": own["seconds"],
+            "peak_mb": own["peak_mb"],
+            "compare": versus,
         }
 
 
 def make_handler(app: App):
     class Handler(BaseHTTPRequestHandler):
-        server_version = "DESGui/1.0"
+        server_version = "CryptoGui/2.0"
 
         def log_message(self, fmt, *args):
             pass
@@ -389,6 +527,8 @@ def make_handler(app: App):
                     self._error(GuiError("Сторінку не знайдено"), 404)
             except (ValueError, OSError, KeyError) as exc:
                 self._error(exc)
+            except Exception as exc:
+                self._error(GuiError(f"Внутрішня помилка: {exc}"), 500)
 
         def _upload(self, query: dict) -> dict:
             kind = (query.get("kind") or [""])[0]
@@ -430,7 +570,7 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     server, app = make_server()
     url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"Графічний інтерфейс DES: {url}")
+    print(f"Графічний інтерфейс DES/AES: {url}")
     print("Щоб зупинити, натисніть Ctrl+C у цьому вікні.")
     if "--no-browser" not in argv:
         threading.Timer(0.3, webbrowser.open, args=(url,)).start()

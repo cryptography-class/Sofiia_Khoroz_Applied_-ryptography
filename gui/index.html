@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DES — шифрування файлів</title>
+<title>DES і AES — шифрування файлів</title>
 <style>
 :root {
   --bg: #f5f6f8;
@@ -152,12 +152,14 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 5px; }
 figcaption b { color: var(--ink); }
 .hidden { display: none; }
 .warn { font-size: 13px; color: var(--muted); border-left: 3px solid var(--line); padding-left: 10px; }
+.versus th, .versus td { padding: 4px 10px; text-align: right; }
+.versus th:first-child, .versus td:first-child { text-align: left; }
 </style>
 </head>
 <body>
 <main>
-  <h1>DES — шифрування файлів</h1>
-  <p class="lead">Власна реалізація DES з режимами ECB і CBC. Шифр навчальний: ключ має 56 значущих біт, для захисту реальних даних він не придатний.</p>
+  <h1>DES і AES — шифрування файлів</h1>
+  <p class="lead">Власні реалізації DES (ECB, CBC) і AES-128/192/256 (ECB, CBC, GCM). DES навчальний: ключ має 56 значущих біт, для захисту реальних даних він не придатний. ECB теж лише для демонстрації.</p>
 
   <section class="panel">
     <h2>1. Файл і параметри</h2>
@@ -172,8 +174,18 @@ figcaption b { color: var(--ink); }
       </div>
       <div>
         <div class="field">
+          <label for="algorithm">Алгоритм</label>
+          <select id="algorithm">
+            <option value="AES-128">AES-128 — ключ 16 байтів</option>
+            <option value="AES-192">AES-192 — ключ 24 байти</option>
+            <option value="AES-256">AES-256 — ключ 32 байти</option>
+            <option value="DES">DES — ключ 8 байтів (навчальний)</option>
+          </select>
+        </div>
+        <div class="field">
           <label for="mode">Режим файлового шифрування</label>
           <select id="mode">
+            <option value="gcm">GCM — з автентифікацією (tag 128 біт)</option>
             <option value="cbc">CBC — зчеплення блоків, з випадковим IV</option>
             <option value="ecb">ECB — кожен блок окремо</option>
           </select>
@@ -182,15 +194,20 @@ figcaption b { color: var(--ink); }
           <label for="padding">Схема доповнення (padding)</label>
           <select id="padding">
             <option value="pkcs7">PKCS#7</option>
-            <option value="pkcs5">PKCS#5</option>
+            <option value="pkcs5">PKCS#5 (лише DES)</option>
             <option value="x923">ANSI X9.23</option>
           </select>
+          <p id="paddingNote" class="muted hidden" style="margin-top:4px">GCM не використовує padding: шифротекст має ту саму довжину, що й файл.</p>
         </div>
         <div class="field">
           <span class="label">Ключ</span>
           <label class="choice"><input type="radio" name="keysrc" value="gen" checked> Згенерувати новий випадковий ключ</label>
-          <label class="choice"><input type="radio" name="keysrc" value="file"> Зчитати з двійкового файла (8 байтів)</label>
+          <label class="choice"><input type="radio" name="keysrc" value="file"> Зчитати з двійкового файла (<span id="keyLen">16 байтів</span>)</label>
           <input id="keyInput" type="file" class="hidden">
+          <label class="choice"><input type="radio" name="keysrc" value="vault"> Відкрити сховище ключа під паролем (.enc)</label>
+          <input id="vaultInput" type="file" class="hidden">
+          <label for="password" style="display:block;margin-top:8px">Пароль до сховища ключа (необов'язково; якщо задано, ключ буде збережено у сховище key.enc)</label>
+          <input id="password" type="password" autocomplete="off" style="width:100%">
           <label class="choice" style="margin-top:8px"><input id="showKey" type="checkbox"> Показати ключ на екрані (демонстраційний режим)</label>
         </div>
       </div>
@@ -208,14 +225,14 @@ figcaption b { color: var(--ink); }
 
   <section class="panel">
     <h2>Розшифрувати готовий контейнер .enc</h2>
-    <p class="muted">Режим, padding та IV програма бере із заголовка контейнера, потрібен лише ключ.</p>
+    <p class="muted">Алгоритм, режим, padding, IV чи nonce програма бере із заголовка контейнера, потрібен лише ключ. Для GCM tag перевіряється до запису будь-яких розшифрованих даних.</p>
     <div class="grid">
       <div class="field">
         <label for="encInput">Файл контейнера .enc</label>
         <input id="encInput" type="file">
       </div>
       <div class="field">
-        <label for="encKeyInput">Файл ключа (8 байтів)</label>
+        <label for="encKeyInput">Файл ключа (8 байтів для DES, 16/24/32 для AES)</label>
         <input id="encKeyInput" type="file">
       </div>
     </div>
@@ -225,7 +242,8 @@ figcaption b { color: var(--ink); }
 </main>
 
 <script>
-const SPEED = 0.17 * 1024 * 1024;
+const SPEED = { DES: 0.17 * 1024 * 1024, AES: 0.85 * 1024 * 1024 };
+const KEY_BYTES = { "DES": 8, "AES-128": 16, "AES-192": 24, "AES-256": 32 };
 const $ = (id) => document.getElementById(id);
 const state = { file: null, busy: false };
 
@@ -258,7 +276,12 @@ function seconds(s) {
 }
 
 async function api(url, options) {
-  const response = await fetch(url, options);
+  let response;
+  try {
+    response = await fetch(url, options);
+  } catch (error) {
+    throw new Error("програма не відповідає. Запустіть її знову (.venv/bin/python desgui.py) і оновіть сторінку");
+  }
   let data = {};
   try { data = await response.json(); } catch (error) { data = { error: "Некоректна відповідь програми" }; }
   if (!response.ok) throw new Error(data.error || "Помилка " + response.status);
@@ -282,12 +305,32 @@ function keySource() {
   return document.querySelector("input[name=keysrc]:checked").value;
 }
 
+function family() {
+  return $("algorithm").value === "DES" ? "DES" : "AES";
+}
+
+function refreshParams() {
+  const des = family() === "DES";
+  const gcm = $("mode").querySelector("option[value=gcm]");
+  gcm.disabled = des;
+  if (des && $("mode").value === "gcm") $("mode").value = "cbc";
+  const pkcs5 = $("padding").querySelector("option[value=pkcs5]");
+  pkcs5.disabled = !des;
+  if (!des && $("padding").value === "pkcs5") $("padding").value = "pkcs7";
+  const noPadding = $("mode").value === "gcm";
+  $("padding").disabled = noPadding;
+  $("paddingNote").classList.toggle("hidden", !noPadding);
+  $("keyLen").textContent = KEY_BYTES[$("algorithm").value] + " байтів";
+  refreshControls();
+}
+
 function refreshControls() {
   $("keyInput").classList.toggle("hidden", keySource() !== "file");
+  $("vaultInput").classList.toggle("hidden", keySource() !== "vault");
   $("run").disabled = state.busy || !state.file;
   if (state.file) {
     const pixels = state.file.is_image ? 3 * state.file.preview_bytes : 0;
-    const total = (2 * state.file.size + pixels) / SPEED;
+    const total = (3 * state.file.size + pixels) / SPEED[family()];
     $("estimate").textContent = "Орієнтовний час: " + Math.max(1, Math.round(total)) + " с";
   } else {
     $("estimate").textContent = "Спочатку виберіть файл";
@@ -348,6 +391,29 @@ function newStep(title) {
   };
 }
 
+function compareBlock(cmp, what) {
+  if (!cmp) return null;
+  if (!cmp.available) return el("p", { class: "muted", text: "Порівняння з бібліотекою: " + cmp.reason + "." });
+  const speed = (m) => m.mbps ? m.mbps.toFixed(2) + " МБ/с" : "—";
+  const table = el("table", { class: "versus" },
+    el("tr", null, el("th", { text: what }), el("th", { text: "час" }), el("th", { text: "швидкість" }),
+      el("th", { text: "пік пам'яті процесу" }), el("th", { text: "приріст пам'яті" })));
+  for (const [name, m] of [["Власна реалізація AES", cmp.own], [cmp.library + " (C)", cmp.lib]]) {
+    table.append(el("tr", null, el("td", { text: name }), el("td", { text: seconds(m.seconds) }),
+      el("td", { text: speed(m) }), el("td", { text: m.peak_mb.toFixed(1) + " МБ" }),
+      el("td", { text: m.growth_mb.toFixed(1) + " МБ" })));
+  }
+  return el("div", null,
+    el("p", null, el("b", { text: "Порівняння з бібліотекою " + cmp.library }),
+      " — та сама операція з тим самим ключем, IV/nonce і файлом, одразу після власної:"),
+    table,
+    el("p", { class: "muted", text: (cmp.ratio ? (cmp.ratio >= 1
+        ? "Власна реалізація повільніша у " + (cmp.ratio >= 10 ? Math.round(cmp.ratio) : cmp.ratio.toFixed(1)) + " раза. "
+        : "Бібліотека повільніша у " + (1 / cmp.ratio).toFixed(1) + " раза: файл замалий, і час іде на відкриття файлів та ініціалізацію, а не на шифрування. ") : "") +
+      "Приріст пам'яті — наскільки зросла пам'ять процесу під час операції; обидві обробляють файл шматками по 1 МБ." }),
+    el("div", { class: "note " + (cmp.same ? "ok" : "bad"), text: "Результат: " + cmp.same_note + "." }));
+}
+
 function rows(pairs) {
   const table = el("table");
   for (const [name, value] of pairs) {
@@ -370,6 +436,20 @@ function content(file, isImage, preview) {
   return el("p", { class: "muted", text: "Вміст не можна показати як текст чи зображення; збережіть файл за посиланням." });
 }
 
+function headerRows(header) {
+  const list = [
+    ["алгоритм", header.algorithm === "AES" ? "AES-" + header.key_bits : header.algorithm],
+    ["режим", header.mode],
+    ["padding", header.padding === "none" ? "не застосовується" : header.padding],
+  ];
+  if (header.mode === "gcm") {
+    list.push(["nonce", header.nonce], ["authentication tag", header.tag]);
+  } else {
+    list.push(["IV", header.iv || "немає (ECB)"]);
+  }
+  return list;
+}
+
 function figure(name, title, caption) {
   return el("figure", null,
     el("img", { src: fileUrl(name), alt: title }),
@@ -383,6 +463,8 @@ async function runAll() {
   $("results").classList.remove("hidden");
   $("steps").replaceChildren();
   const showKey = $("showKey").checked;
+  const algorithm = $("algorithm").value;
+  const mode = $("mode").value;
   let card;
   try {
     card = newStep("Ключ");
@@ -393,33 +475,60 @@ async function runAll() {
       await upload("key", file);
       key = await step("keyinfo", { show_key: showKey });
       card.body.append(el("p", { text: "Ключ зчитано з двійкового файла " + file.name + "." }));
+    } else if (keySource() === "vault") {
+      const file = $("vaultInput").files[0];
+      if (!file) throw new Error("Виберіть файл сховища ключа (.enc)");
+      if (!$("password").value) throw new Error("Введіть пароль до сховища ключа");
+      await upload("vault", file);
+      key = await step("vaultopen", { show_key: showKey, password: $("password").value });
+      card.body.append(el("p", { text: "Ключ розшифровано зі сховища " + file.name + ": пароль → scrypt → перевірка HMAC → зняття гами." }));
     } else {
-      key = await step("genkey", { show_key: showKey });
-      card.body.append(el("p", { text: "Згенеровано 8 випадкових байтів криптографічно стійким генератором і встановлено біти парності." }));
+      key = await step("genkey", { show_key: showKey, algorithm });
+      card.body.append(el("p", { text: algorithm === "DES"
+        ? "Згенеровано 8 випадкових байтів криптографічно стійким генератором і встановлено біти парності."
+        : "Згенеровано " + key.length + " випадкових байтів криптографічно стійким генератором (os.urandom)." }));
     }
-    const keyRows = [["довжина", key.length + " байтів"], ["біти парності", key.parity_ok ? "коректні" : "не встановлені"]];
+    const keyRows = [["алгоритм", key.algorithm], ["довжина", key.length + " байтів (" + key.length * 8 + " біт)"]];
+    if (key.parity_ok !== null) keyRows.push(["біти парності", key.parity_ok ? "коректні" : "не встановлені"]);
     if (key.hex) keyRows.push(["ключ (hex)", key.hex]);
     card.body.append(rows(keyRows), el("div", { class: "links" }, download("key.bin", "Зберегти ключ у файл key.bin")));
     card.done(true);
 
+    if ($("password").value) {
+      card = newStep("Сховище ключа під паролем");
+      const vault = await step("vault", { password: $("password").value });
+      const verdict = (r) => r.opened
+        ? (r.matches ? "відкрито, ключ збігається" : "відкрито, але ключ інший")
+        : "відмова: " + r.error;
+      card.body.append(
+        el("p", { text: "Із пароля і випадкової salt функція scrypt (n=2¹⁵, r=8) виводить 64 байти: 32 — ключ шифрування, 32 — ключ HMAC. Ключ XOR-иться з гамою SHA-256, а весь вміст захищено HMAC-SHA256. Файл key.enc має " + vault.size + " байтів:" }),
+        rows(vault.parts.map((p) => [p.name + " (" + p.length + " Б)", p.name === "сигнатура" ? "DESKS1" : p.hex])),
+        el("p", { text: "Перевірки:" }),
+        rows([
+          ["правильний пароль", verdict(vault.right_password)],
+          ["неправильний пароль", verdict(vault.wrong_password)],
+          ["змінено 1 біт зашифрованого ключа", verdict(vault.tampered)],
+        ]),
+        el("div", { class: "links" }, download("key.enc", "Зберегти сховище key.enc")));
+      card.done(vault.right_password.matches && !vault.wrong_password.opened && !vault.tampered.opened);
+    }
+
     card = newStep("Файлове шифрування у контейнер .enc");
-    const enc = await step("encrypt", { mode: $("mode").value, padding: $("padding").value });
+    const enc = await step("encrypt", { algorithm, mode, padding: $("padding").value });
     card.stats(enc);
     card.body.append(
       el("p", { text: "Файл " + bytes(enc.orig_size) + " зашифровано повністю, результат — контейнер " + bytes(enc.size) + "." }),
-      rows([
-        ["алгоритм", enc.header.algorithm],
-        ["режим", enc.header.mode],
-        ["padding", enc.header.padding],
-        ["IV", enc.header.iv || "немає (ECB)"],
+      rows(headerRows(enc.header).concat([
         ["довжина початкових даних", enc.header.orig_length + " байтів"],
         ["тип початкового файла", enc.header.orig_type],
-      ]),
-      el("p", { class: "muted", text: "Початок контейнера: сигнатура DESENC, версія 01, довжина заголовка (" + enc.header_bytes + " байтів), заголовок JSON, далі шифротекст. Ключа в контейнері немає." }),
+      ])),
+      el("p", { class: "muted", text: "Початок контейнера: сигнатура IMGENC, версія 02, довжина заголовка (" + enc.header_bytes + " байтів), заголовок JSON, далі шифротекст" +
+        (enc.header.mode === "gcm" ? ", а в кінці — 16 байтів authentication tag. Увесь заголовок автентифікується як AAD." : ".") + " Ключа в контейнері немає." }),
       el("pre", { text: enc.hexdump }),
       el("p", { class: "muted", text: "Шифротекст (" + enc.cipher_bytes + " байтів), початок у шістнадцятковому вигляді:" }),
       el("pre", { text: enc.cipher_hexdump }),
-      el("div", { class: "links" }, download("encrypted.enc", "Зберегти контейнер encrypted.enc")));
+      el("div", { class: "links" }, download("encrypted.enc", "Зберегти контейнер encrypted.enc")),
+      compareBlock(enc.compare, "Шифрування"));
     card.done(true);
 
     card = newStep("Розшифрування і перевірка");
@@ -434,7 +543,8 @@ async function runAll() {
         pane("Зашифрований", "так шифротекст бачить текстовий редактор",
           el("pre", { class: "text", text: enc.cipher_text })),
         pane("Розшифрований", dec.file, content(dec.file, dec.image, dec.text_preview))),
-      el("div", { class: "links" }, download(dec.file, "Зберегти розшифрований файл")));
+      el("div", { class: "links" }, download(dec.file, "Зберегти розшифрований файл")),
+      compareBlock(dec.compare, "Розшифрування"));
     card.done(dec.identical);
 
     card = newStep("Спроба розшифрувати неправильним ключем");
@@ -446,6 +556,23 @@ async function runAll() {
       el("p", { class: "muted", text: wrong.leftover ? "На диску залишився частковий файл." : "Частково розшифрований файл на диску не створено." }));
     card.done(safe);
 
+    card = newStep("Зміна одного біта шифротексту");
+    const tamper = await step("tamper");
+    const tamperText = "Інвертовано один біт у байті " + tamper.offset + " шифротексту. ";
+    if (tamper.mode === "gcm") {
+      card.body.append(
+        el("div", { class: "note " + (tamper.rejected ? "ok" : "bad"),
+          text: tamperText + (tamper.rejected ? "Tag не збігся, програма відмовила: " + tamper.message : tamper.message) }),
+        el("p", { class: "muted", text: tamper.leftover ? "На диску залишився частковий файл." : "Розшифровані дані не записувалися: tag перевіряється до розшифрування." }));
+      card.done(tamper.rejected && !tamper.leftover);
+    } else {
+      card.body.append(
+        el("div", { class: "note " + (tamper.rejected ? "ok" : "bad"),
+          text: tamperText + (tamper.rejected ? "Програма відмовила: " + tamper.message : tamper.message) }),
+        el("p", { class: "muted", text: tamper.mode.toUpperCase() + " не має контролю цілісності: зміну в середині шифротексту виявляє лише перевірка padding, і то випадково. Цілісність гарантує тільки GCM." }));
+      card.done(true);
+    }
+
     if (!state.file.is_image) {
       $("steps").append(el("div", { class: "step" },
         el("p", { class: "muted", text: "Кроки з шифруванням пікселів пропущено: вибраний файл не є зображенням." })));
@@ -455,13 +582,13 @@ async function runAll() {
       return;
     }
 
-    card = newStep("Шифрування пікселів: ECB і CBC");
-    const ecb = await step("pixels", { mode: "ecb" });
+    card = newStep("Шифрування пікселів " + key.algorithm + ": ECB і CBC");
+    const ecb = await step("pixels", { mode: "ecb", algorithm: key.algorithm });
     const gallery = el("div", { class: "gallery" },
       figure(state.file.preview, "Оригінал", ecb.size[0] + "×" + ecb.size[1]),
       figure(ecb.file, "ECB", "однакові блоки пікселів дають однакові блоки шифротексту, контури видно"));
     card.body.append(gallery);
-    const cbc = await step("pixels", { mode: "cbc" });
+    const cbc = await step("pixels", { mode: "cbc", algorithm: key.algorithm });
     gallery.append(figure(cbc.file, "CBC", "кожен блок залежить від попереднього, структури не видно"));
     card.stats({ seconds: ecb.seconds + cbc.seconds, peak_mb: Math.max(ecb.peak_mb, cbc.peak_mb) });
     card.body.append(
@@ -503,9 +630,10 @@ async function decryptContainer() {
     const result = await step("decrypt_upload");
     out.replaceChildren(
       el("div", { class: "note ok", text: "Розшифровано: відновлено " + result.size + " байтів за " + seconds(result.seconds) + ", пік пам'яті " + result.peak_mb.toFixed(1) + " МБ." }),
-      rows([["режим", info.header.mode], ["padding", info.header.padding], ["IV", info.header.iv || "немає (ECB)"], ["тип файла", info.header.orig_type]]),
+      rows(headerRows(info.header).concat([["тип файла", info.header.orig_type]])),
       pane("Розшифрований файл", result.file, content(result.file, result.image, result.text_preview)),
-      el("div", { class: "links" }, download(result.file, "Зберегти розшифрований файл")));
+      el("div", { class: "links" }, download(result.file, "Зберегти розшифрований файл")),
+      compareBlock(result.compare, "Розшифрування"));
   } catch (error) {
     out.replaceChildren(
       el("div", { class: "note bad", text: "Помилка: " + error.message }),
@@ -530,9 +658,11 @@ window.addEventListener("dragover", (event) => event.preventDefault());
 window.addEventListener("drop", (event) => event.preventDefault());
 $("fileInput").addEventListener("change", (event) => chooseFile(event.target.files[0]));
 document.querySelectorAll("input[name=keysrc]").forEach((radio) => radio.addEventListener("change", refreshControls));
+$("algorithm").addEventListener("change", refreshParams);
+$("mode").addEventListener("change", refreshParams);
 $("run").addEventListener("click", runAll);
 $("decryptRun").addEventListener("click", decryptContainer);
-refreshControls();
+refreshParams();
 </script>
 </body>
 </html>
