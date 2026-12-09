@@ -36,3 +36,25 @@ def sample_images(tmp_path):
     for ext, fmt in ((".bmp", "BMP"), (".png", "PNG"), (".jpg", "JPEG")):
         paths[ext] = _make_image(str(tmp_path / f"img{ext}"), fmt=fmt)
     return paths
+
+
+@pytest.fixture(scope="session")
+def rsa_alice():
+    from descrypto import rsa
+
+    return rsa.generate_keypair()
+
+
+@pytest.fixture(scope="session")
+def rsa_bob():
+    from descrypto import rsa
+
+    return rsa.generate_keypair()
+
+
+@pytest.fixture(scope="session")
+def rsa_small():
+    """Менший ключ для швидких тестів, що не стосуються профілю 3072."""
+    from descrypto import rsa
+
+    return rsa.generate_keypair(1024)

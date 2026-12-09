@@ -9,3 +9,9 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 gui_output/
+
+# закриті ключі та робочі файли прикладів Лаб2/Лаб3 — не в репозиторій
+examples/*/private/
+*.key.pem
+pair_data/
+dist/

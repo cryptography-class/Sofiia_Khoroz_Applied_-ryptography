@@ -1,0 +1,108 @@
+"""Дослідження швидкодії гібридної схеми (Лаб2, розділ 6.3).
+
+Окремо вимірюються: генерація ключів RSA-3072, захист і відновлення FEK,
+шифрування/дешифрування даних, операції введення-виведення та повний час.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import statistics
+import tempfile
+import time
+
+from . import hybrid, rsa, rsakeys
+from .benchmark import _environment, measure_call
+
+
+def _stats(samples: list[float], size_mb: float | None = None) -> str:
+    med, lo, hi = statistics.median(samples), min(samples), max(samples)
+    row = f"медіана {med:9.4f} с  [{lo:.4f} … {hi:.4f}]"
+    if size_mb:
+        row += f"  {size_mb / med:8.2f} МБ/с"
+    return row
+
+
+def _make_file(path: str, size: int) -> None:
+    with open(path, "wb") as fh:
+        left = size
+        while left:
+            n = min(left, 1 << 20)
+            fh.write(os.urandom(n))
+            left -= n
+
+
+def _io_copy(src: str, dst: str, buffer_size: int) -> None:
+    with open(src, "rb") as a, open(dst, "wb") as b:
+        shutil.copyfileobj(a, b, buffer_size)
+
+
+def run_hybrid_study(sizes_mb=(1, 10, 105), runs: int = 5, algorithm: str = "AES-128",
+                     mode: str = "gcm", padding: str = "pkcs7",
+                     buffer_size: int = hybrid.DEFAULT_BUFFER, keygen_runs: int = 5) -> str:
+    lines = ["Дослідження гібридної схеми RSA-OAEP-3072 + " f"{algorithm} {mode.upper()}"]
+    env = _environment(buffer_size, 1)
+    lines += [f"  {k}: {v}" for k, v in env.items()]
+    lines.append("")
+
+    keygen = []
+    key = None
+    for _ in range(max(1, keygen_runs)):
+        t = time.perf_counter()
+        key = rsa.generate_keypair()
+        keygen.append(time.perf_counter() - t)
+    lines.append(f"Генерація RSA-3072 ({len(keygen)} запусків): {_stats(keygen)}")
+
+    pub_der = rsakeys.export_public(key.public, "der")
+    priv_der = rsakeys.private_to_der(key)
+    lines.append(f"Розміри: SPKI DER={len(pub_der)} Б, PKCS#8 DER={len(priv_der)} Б, "
+                 f"PEM відкритого={len(rsakeys.export_public(key.public))} Б, wrapped_fek={key.size_bytes} Б")
+
+    fek = os.urandom(16)
+    wraps, unwraps = [], []
+    for _ in range(max(runs, 20)):
+        t = time.perf_counter()
+        c = rsa.oaep_encrypt(key.public, fek, b"label")
+        wraps.append(time.perf_counter() - t)
+        t = time.perf_counter()
+        rsa.oaep_decrypt(key, c, b"label")
+        unwraps.append(time.perf_counter() - t)
+    lines.append(f"Захист FEK (OAEP encrypt, {len(wraps)}): {_stats(wraps)}")
+    lines.append(f"Відновлення FEK (OAEP decrypt, CRT, {len(unwraps)}): {_stats(unwraps)}")
+    lines.append("")
+
+    with tempfile.TemporaryDirectory(prefix="hyb_bench_") as tmp:
+        for size_mb in sizes_mb:
+            size = int(size_mb * (1 << 20))
+            src, enc, out, cpy = (os.path.join(tmp, n) for n in ("in.bin", "c.hyb", "out.bin", "copy.bin"))
+            _make_file(src, size)
+            r = {k: [] for k in ("io", "enc_data", "dec_data", "enc_full", "dec_full")}
+            peaks = {"enc": 0.0, "dec": 0.0}
+            for _ in range(runs):
+                t = time.perf_counter()
+                _io_copy(src, cpy, buffer_size)
+                r["io"].append(time.perf_counter() - t)
+                info, sec, peak = measure_call(lambda: hybrid.encrypt_file(
+                    src, enc, key.public, algorithm, mode, padding, buffer_size=buffer_size))
+                r["enc_full"].append(sec)
+                r["enc_data"].append(info["timings"]["data"])
+                peaks["enc"] = max(peaks["enc"], peak)
+                info, sec, peak = measure_call(lambda: hybrid.decrypt_file(
+                    enc, out, key, buffer_size=buffer_size))
+                r["dec_full"].append(sec)
+                r["dec_data"].append(info["timings"]["data"])
+                peaks["dec"] = max(peaks["dec"], peak)
+            c_size = os.path.getsize(enc)
+            mb = size / (1 << 20)
+            lines.append(f"Файл {mb:.2f} МБ ({runs} запусків), контейнер {c_size} Б, "
+                         f"накладні витрати {c_size - size} Б")
+            lines.append(f"  введення-виведення (копія) {_stats(r['io'], mb)}")
+            lines.append(f"  шифрування даних           {_stats(r['enc_data'], mb)}")
+            lines.append(f"  повне шифрування           {_stats(r['enc_full'], mb)}  пік RSS {peaks['enc']:.1f} МБ")
+            lines.append(f"  дешифрування даних         {_stats(r['dec_data'], mb)}")
+            lines.append(f"  повне дешифрування         {_stats(r['dec_full'], mb)}  пік RSS {peaks['dec']:.1f} МБ")
+            lines.append("")
+            for p in (src, enc, out, cpy):
+                if os.path.exists(p):
+                    os.remove(p)
+    return "\n".join(lines)
