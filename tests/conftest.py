@@ -58,3 +58,24 @@ def rsa_small():
     from descrypto import rsa
 
     return rsa.generate_keypair(1024)
+
+
+@pytest.fixture(scope="session")
+def gm_alice():
+    from descrypto import gm
+
+    return gm.generate_keypair()
+
+
+@pytest.fixture(scope="session")
+def gm_bob():
+    from descrypto import gm
+
+    return gm.generate_keypair()
+
+
+@pytest.fixture(scope="session")
+def gm_small():
+    from descrypto import gm
+
+    return gm.generate_keypair(1024)

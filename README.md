@@ -230,9 +230,9 @@ e = 65537, SHA-256, MGF1-SHA-256** (варіант 1, базовий).
 ## Формат контейнера v2 (big-endian)
 
 ```
-magic "HYBENC" (6) | version u8 = 2 | header_len u32 (≤ 1024)
+magic "HYBENC" (6) | version u8 = 2 | header_len u32 (профіль 1: ≤ 898, профіль 2: ≤ 147 972)
 header:
-  profile u16 = 1 (RSA-OAEP-3072/SHA-256/MGF1-SHA-256)
+  profile u16 = 1 (RSA-OAEP-3072/SHA-256/MGF1-SHA-256) | 2 (Goldwasser–Micali-3072)
   algorithm u8 (1 DES, 2 AES) | key_bits u16 | mode u8 (1 ECB, 2 CBC, 3 GCM)
   padding u8 (0 none, 1 pkcs7, 2 pkcs5, 3 x923) | orig_length u64
   orig_type_len u8 + orig_type (0–32 ASCII) | iv_len u8 + iv (0/8/16)
@@ -266,6 +266,48 @@ FEK усіх довжин і з початковими нулями, нова в
 заголовка**, ciphertext і tag, підміна `recipient_id`, обрізання, зайві байти, невідомі
 версія/профіль, надмірні довжини, відсутність часткового файла; файл 105 МБ
 (`BIG_TEST=1`).
+
+## Профіль 2 — Goldwasser–Micali-3072
+
+Ймовірнісна криптосистема Goldwasser–Micali (1984), безпека — припущення про
+складність задачі квадратичної лишковості (QR) за складеним модулем.
+
+| Модуль | Призначення |
+|---|---|
+| `descrypto/gm.py` | **власне ядро**: символ Якобі, символ Лежандра (критерій Ейлера), прості Блюма p ≡ q ≡ 3 (mod 4), ключ n = p·q (рівно 3072 біт, \|p−q\| > 2^(1536−100)), псевдоквадрат y = n − 1, шифрування біта c = y^b·x² mod n, дешифрування за (c/p) з перевіркою (c/p) = (c/q) ≠ 0 |
+| `descrypto/gmkeys.py` | власний DER/PEM-формат ключів, закритий ключ під паролем (PBES2 з `rsakeys.py`), перевірка профілю, відбиток SHA-256 |
+
+**Формат ключів** (DER, цілі — ASN.1 INTEGER):
+
+```
+GMPublicKey  ::= SEQUENCE { modulus n, pseudosquare y }                    PEM "GM PUBLIC KEY"
+GMPrivateKey ::= SEQUENCE { version 0, modulus n, pseudosquare y, p, q }   PEM "GM PRIVATE KEY"
+під паролем: EncryptedPrivateKeyInfo(PBES2) над DER GMPrivateKey           PEM "ENCRYPTED GM PRIVATE KEY"
+recipient_id = SHA-256(DER GMPublicKey)
+```
+
+Імпорт перевіряє: модуль рівно 3072 біт, n непарне й не квадрат, n ≡ 1 (mod 4),
+1 < y < n, (y/n) = +1; для закритого — p·q = n, p, q прості, (y/p) = (y/q) = −1.
+
+**Захист FEK.** M = FEK ‖ check, де check = HMAC-SHA-256(FEK, "GM-FEK-CHECK" ‖ мітка)[:16],
+мітка — та сама, що OAEP-мітка профілю 1. Кожен біт M (від старшого біта першого байта)
+шифрується окремо в число з 384 байтів, тож `wrapped_fek` = (len(FEK) + 16) · 8 · 384 Б:
+DES — 73 728 Б, AES-128 — 98 304 Б, AES-192 — 122 880 Б, AES-256 — 147 456 Б.
+Для профілю 2 поле `wrapped_fek_len` має ширину **u32**, а межа `header_len` визначається
+профілем (читається перед рештою заголовка). check потрібен тому, що GM гомоморфний
+(c₁·c₂ ↦ b₁ ⊕ b₂, c·y ↦ ¬b): без нього можна непомітно інвертувати біти FEK і підмінити метадані.
+
+```bash
+.venv/bin/python descli.py gm-genkey --out-public bob.gm.pub.pem --out-private bob.gm.key.pem --password "..."
+.venv/bin/python descli.py fingerprint --key bob.gm.pub.pem
+.venv/bin/python descli.py hybrid-encrypt --in photo.png --out photo.hyb --recipient bob.gm.pub.pem
+.venv/bin/python descli.py hybrid-decrypt --in photo.hyb --out photo.png --private bob.gm.key.pem --password "..."
+.venv/bin/python descli.py hybrid-study --profile gm --sizes-mb 1,10,105 --runs 5
+```
+
+Тип ключа (RSA чи GM) визначається за PEM-міткою; контейнер профілю 2 не відкривається
+ключем RSA і навпаки. Тести: `tests/test_gm.py`, `tests/test_hybrid_gm.py`, `test_cli_gm_flow`
+у `tests/test_hybrid_cli.py`.
 
 ---
 

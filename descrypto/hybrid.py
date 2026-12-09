@@ -1,11 +1,13 @@
 """Гібридний контейнер версії 2: файл шифрується DES/AES з Лаб1 новим FEK,
-FEK захищається RSA-OAEP-3072 (SHA-256, MGF1-SHA-256) відкритим ключем адресата.
+FEK захищається відкритим ключем адресата за одним із профілів:
+1 — RSA-OAEP-3072 (SHA-256, MGF1-SHA-256); 2 — Goldwasser–Micali-3072.
 
 Двійковий формат (усі цілі — big-endian):
 
     magic "HYBENC" (6) | version u8 = 2 | header_len u32
     header (header_len байтів):
         profile u16           1 = RSA-OAEP-3072 / SHA-256 / MGF1-SHA-256
+                              2 = Goldwasser–Micali-3072 + перевірка HMAC-SHA-256
         algorithm u8          1 = DES, 2 = AES
         key_bits u16          64 | 128 | 192 | 256
         mode u8               1 = ECB, 2 = CBC, 3 = GCM
@@ -15,12 +17,18 @@ FEK захищається RSA-OAEP-3072 (SHA-256, MGF1-SHA-256) відкрит�
         iv_len u8, iv                    0 | 8 | 16
         nonce_len u8, nonce              0 | 12
         tag_len u8                       0 | 16
-        recipient_id_len u16, recipient_id   32 = SHA-256(SPKI DER ключа адресата)
-        wrapped_fek_len u16, wrapped_fek     384 = довжина модуля
+        recipient_id_len u16, recipient_id   32 = SHA-256(SPKI DER / GMPublicKey DER адресата)
+        профіль 1: wrapped_fek_len u16, wrapped_fek    384 = довжина модуля
+        профіль 2: wrapped_fek_len u32, wrapped_fek    (len(FEK) + 16) · 8 · 384
     ciphertext | tag (лише GCM)
 
-OAEP-мітка = magic‖version‖header до поля wrapped_fek_len (усі метадані,
-відомі до захисту FEK). AAD для GCM = увесь завершений заголовок разом із
+Профіль 2: M = FEK ‖ check, check = HMAC-SHA-256(FEK, "GM-FEK-CHECK" ‖ мітка)[:16];
+кожен біт M шифрується GM окремо в число з 384 байтів (big-endian), біти —
+від старшого біта першого байта. check прив'язує FEK до метаданих і виявляє
+підміну бітів (GM гомоморфний: c·y mod n інвертує біт).
+
+Мітка = magic‖version‖header до поля wrapped_fek_len (усі метадані,
+відомі до захисту FEK): для профілю 1 — OAEP-мітка, для 2 — вхід HMAC check. AAD для GCM = увесь завершений заголовок разом із
 wrapped_fek. Розмір файла повністю визначається заголовком і перевіряється до
 будь-якої криптографічної операції.
 """
@@ -32,7 +40,7 @@ import struct
 import tempfile
 import time
 
-from . import ciphers, keys, rsa, rsakeys
+from . import ciphers, gm, gmkeys, keys, rsa, rsakeys
 from .des_tables import DESTables
 from .gcm import NONCE_SIZE, TAG_SIZE, AuthenticationError, GCMDecryptor, GCMEncryptor
 from .modes import StreamDecryptor, StreamEncryptor
@@ -42,11 +50,18 @@ MAGIC = b"HYBENC"
 VERSION = 2
 PREFIX = struct.Struct(">6sBI")
 PROFILE_RSA_OAEP_3072 = 1
-PROFILES = {PROFILE_RSA_OAEP_3072: {"name": "RSA-OAEP-3072/SHA-256/MGF1-SHA-256", "bits": 3072}}
+PROFILE_GM_3072 = 2
+PROFILES = {
+    PROFILE_RSA_OAEP_3072: {"name": "RSA-OAEP-3072/SHA-256/MGF1-SHA-256", "bits": 3072, "len_field": ">H"},
+    PROFILE_GM_3072: {"name": "Goldwasser-Micali-3072/HMAC-SHA-256-check", "bits": 3072, "len_field": ">I"},
+}
+GM_CHECK_SIZE = 16
+GM_CHECK_CONTEXT = b"GM-FEK-CHECK"
 ALG_CODES = {"DES": 1, "AES": 2}
 MODE_CODES = {"ecb": 1, "cbc": 2, "gcm": 3}
 PAD_CODES = {"none": 0, "pkcs7": 1, "pkcs5": 2, "x923": 3}
-MAX_HEADER = 1024
+MAX_META = 512
+MAX_FEK = 32
 MAX_TYPE = 32
 RECIPIENT_ID_SIZE = 32
 DEFAULT_BUFFER = 1 << 20
@@ -91,6 +106,17 @@ def ciphertext_length(header: dict) -> int:
     return (header["orig_length"] // bs + 1) * bs
 
 
+def wrapped_length(profile: int, key_bits: int) -> int:
+    k = PROFILES[profile]["bits"] // 8
+    if profile == PROFILE_GM_3072:
+        return (key_bits // 8 + GM_CHECK_SIZE) * 8 * k
+    return k
+
+
+def max_header(profile: int) -> int:
+    return MAX_META + struct.calcsize(PROFILES[profile]["len_field"]) + wrapped_length(profile, MAX_FEK * 8)
+
+
 def _encode_meta(h: dict) -> bytes:
     """Частина заголовка до wrapped_fek (вона ж — основа OAEP-мітки)."""
     otype = h["orig_type"].encode("ascii")
@@ -109,8 +135,8 @@ def oaep_label(meta: bytes) -> bytes:
     return MAGIC + bytes([VERSION]) + meta
 
 
-def _encode_header(meta: bytes, wrapped: bytes) -> bytes:
-    body = meta + struct.pack(">H", len(wrapped)) + wrapped
+def _encode_header(meta: bytes, wrapped: bytes, profile: int) -> bytes:
+    body = meta + struct.pack(PROFILES[profile]["len_field"], len(wrapped)) + wrapped
     return PREFIX.pack(MAGIC, VERSION, len(body)) + body
 
 
@@ -119,7 +145,7 @@ def parse_header(raw_body: bytes) -> dict:
     r = _Reader(raw_body)
     profile = r.u16()
     if profile not in PROFILES:
-        raise HybridError(f"Невідомий профіль захисту FEK: {profile} (підтримується лише 1)")
+        raise HybridError(f"Невідомий профіль захисту FEK: {profile} (підтримуються 1 і 2)")
     algorithm = _rev(ALG_CODES, r.u8(), "алгоритму")
     key_bits = r.u16()
     mode = _rev(MODE_CODES, r.u8(), "режиму")
@@ -139,7 +165,8 @@ def parse_header(raw_body: bytes) -> dict:
         raise HybridError("Довжина recipient_id має бути 1–128 байтів")
     recipient_id = r.take(rid_len)
     meta_end = r.pos
-    wrapped_len = r.u16()
+    len_field = PROFILES[profile]["len_field"]
+    wrapped_len = struct.unpack(len_field, r.take(struct.calcsize(len_field)))[0]
     wrapped = r.take(wrapped_len)
     if r.pos != len(raw_body):
         raise HybridError("Зайві байти в заголовку контейнера")
@@ -161,8 +188,8 @@ def parse_header(raw_body: bytes) -> dict:
         raise HybridError("Некоректна довжина tag для цього режиму")
     if rid_len != RECIPIENT_ID_SIZE:
         raise HybridError(f"Профіль {profile} вимагає recipient_id довжиною 32 байти")
-    if wrapped_len != PROFILES[profile]["bits"] // 8:
-        raise HybridError(f"wrapped_fek має бути {PROFILES[profile]['bits'] // 8} байтів, а не {wrapped_len}")
+    if wrapped_len != wrapped_length(profile, key_bits):
+        raise HybridError(f"wrapped_fek має бути {wrapped_length(profile, key_bits)} байтів, а не {wrapped_len}")
     return {
         "version": VERSION, "profile": profile, "profile_name": PROFILES[profile]["name"],
         "algorithm": algorithm, "key_bits": key_bits, "mode": mode, "padding": padding,
@@ -183,9 +210,15 @@ def read_header_from(fh) -> tuple[dict, bytes]:
         raise HybridError("Невірна сигнатура: це не гібридний контейнер HYBENC")
     if version != VERSION:
         raise HybridError(f"Непідтримувана версія контейнера: {version} (очікується 2)")
-    if hlen > MAX_HEADER:
-        raise HybridError(f"Довжина заголовка {hlen} перевищує межу {MAX_HEADER}")
-    body = fh.read(hlen)
+    head = fh.read(2)
+    if len(head) != 2 or hlen < 2:
+        raise HybridError("Обрізаний заголовок контейнера")
+    profile = struct.unpack(">H", head)[0]
+    if profile not in PROFILES:
+        raise HybridError(f"Невідомий профіль захисту FEK: {profile} (підтримуються 1 і 2)")
+    if hlen > max_header(profile):
+        raise HybridError(f"Довжина заголовка {hlen} перевищує межу {max_header(profile)} для профілю {profile}")
+    body = head + fh.read(hlen - 2)
     if len(body) != hlen:
         raise HybridError("Обрізаний заголовок контейнера")
     header = parse_header(body)
@@ -243,10 +276,34 @@ def _wipe(buf: bytearray) -> None:
         buf[i] = 0
 
 
+def _gm_check(fek: bytes, label: bytes) -> bytes:
+    return hmac.new(fek, GM_CHECK_CONTEXT + label, "sha256").digest()[:GM_CHECK_SIZE]
+
+
+def recipient_key_id(key: rsa.RSAPublicKey | gm.GMPublicKey) -> bytes:
+    if isinstance(key, gm.GMPublicKey):
+        return gmkeys.key_id(key)
+    return rsakeys.key_id(key)
+
+
+def profile_for_key(key) -> int:
+    if isinstance(key, (gm.GMPublicKey, gm.GMPrivateKey)):
+        return PROFILE_GM_3072
+    if isinstance(key, (rsa.RSAPublicKey, rsa.RSAPrivateKey)):
+        return PROFILE_RSA_OAEP_3072
+    raise HybridError(f"Непідтримуваний тип ключа: {type(key).__name__}")
+
+
+def wrap_fek(profile: int, recipient, fek: bytes, label: bytes) -> bytes:
+    if profile == PROFILE_GM_3072:
+        return gm.encrypt(recipient, fek + _gm_check(fek, label))
+    return rsa.oaep_encrypt(recipient, fek, label)
+
+
 def encrypt_file(
     in_path: str,
     out_path: str,
-    recipient: rsa.RSAPublicKey,
+    recipient: rsa.RSAPublicKey | gm.GMPublicKey,
     algorithm: str = "AES-256",
     mode: str = "gcm",
     padding_scheme: str = "pkcs7",
@@ -256,7 +313,11 @@ def encrypt_file(
 ) -> dict:
     if buffer_size < 1:
         raise HybridError("Розмір буфера має бути додатним")
-    rsakeys.check_public_profile(recipient, PROFILES[PROFILE_RSA_OAEP_3072]["bits"])
+    profile = profile_for_key(recipient)
+    if profile == PROFILE_GM_3072:
+        gmkeys.check_public_profile(recipient, PROFILES[profile]["bits"])
+    else:
+        rsakeys.check_public_profile(recipient, PROFILES[profile]["bits"])
     alg, key_size = ciphers.parse_algorithm(algorithm)
     alg, mode, padding_scheme = ciphers.check_params(alg, mode, padding_scheme)
     key_size = key_size or 16
@@ -270,21 +331,21 @@ def encrypt_file(
     fek = bytearray(keys.generate_key(algorithm=ciphers.label(alg, key_size)))
     bs = ciphers.BLOCK_SIZES[alg]
     header = {
-        "profile": PROFILE_RSA_OAEP_3072, "algorithm": alg, "key_bits": len(fek) * 8,
+        "profile": profile, "algorithm": alg, "key_bits": len(fek) * 8,
         "mode": mode, "padding": padding_scheme, "orig_length": os.path.getsize(in_path),
         "orig_type": orig_type,
         "iv": os.urandom(bs) if mode == "cbc" else b"",
         "nonce": os.urandom(NONCE_SIZE) if mode == "gcm" else b"",
         "tag_length": TAG_SIZE if mode == "gcm" else 0,
-        "recipient_id": rsakeys.key_id(recipient),
+        "recipient_id": recipient_key_id(recipient),
     }
     cipher = None
     try:
         meta = _encode_meta(header)
         t0 = time.perf_counter()
-        wrapped = rsa.oaep_encrypt(recipient, bytes(fek), oaep_label(meta))
+        wrapped = wrap_fek(profile, recipient, bytes(fek), oaep_label(meta))
         timings["fek_wrap"] = time.perf_counter() - t0
-        raw = _encode_header(meta, wrapped)
+        raw = _encode_header(meta, wrapped, profile)
         cipher = ciphers.make_cipher(alg, bytes(fek), tables)
         if mode == "gcm":
             enc = GCMEncryptor(cipher, header["nonce"], aad=raw)
@@ -316,10 +377,25 @@ def encrypt_file(
 
 # ---------- читання ----------
 
-def unwrap_fek(header: dict, private: rsa.RSAPrivateKey) -> bytearray:
+def _unwrap_gm(header: dict, private: gm.GMPrivateKey) -> bytearray:
+    m = bytearray(gm.decrypt(private, header["wrapped_fek"]))
+    fek, check = m[:-GM_CHECK_SIZE], bytes(m[-GM_CHECK_SIZE:])
+    _wipe(m)
+    if not hmac.compare_digest(check, _gm_check(bytes(fek), oaep_label(header["_meta"]))):
+        _wipe(fek)
+        raise gm.DecryptionError()
+    return fek
+
+
+def unwrap_fek(header: dict, private: rsa.RSAPrivateKey | gm.GMPrivateKey) -> bytearray:
+    if profile_for_key(private) != header["profile"]:
+        raise HybridError(f"Контейнер використовує профіль {header['profile_name']}, а наданий ключ іншого типу")
     try:
-        fek = bytearray(rsa.oaep_decrypt(private, header["wrapped_fek"], oaep_label(header["_meta"])))
-    except rsa.DecryptionError as exc:
+        if header["profile"] == PROFILE_GM_3072:
+            fek = _unwrap_gm(header, private)
+        else:
+            fek = bytearray(rsa.oaep_decrypt(private, header["wrapped_fek"], oaep_label(header["_meta"])))
+    except (rsa.DecryptionError, gm.DecryptionError) as exc:
         raise HybridError(
             "Не вдалося відновити FEK: неправильний закритий ключ, змінено метадані заголовка або wrapped_fek"
         ) from exc
@@ -332,7 +408,7 @@ def unwrap_fek(header: dict, private: rsa.RSAPrivateKey) -> bytearray:
 def decrypt_stream(
     src,
     out_path: str,
-    private: rsa.RSAPrivateKey,
+    private: rsa.RSAPrivateKey | gm.GMPrivateKey,
     tables: DESTables | None = None,
     buffer_size: int = DEFAULT_BUFFER,
     total_size: int | None = None,
@@ -352,7 +428,9 @@ def decrypt_stream(
     if total_size != expected:
         what = "обрізаний" if total_size < expected else "містить зайві байти"
         raise HybridError(f"Контейнер {what}: {total_size} байтів замість {expected}")
-    my_id = rsakeys.key_id(private.public)
+    if profile_for_key(private) != header["profile"]:
+        raise HybridError(f"Контейнер використовує профіль {header['profile_name']}, а наданий ключ іншого типу")
+    my_id = recipient_key_id(private.public)
     if not hmac.compare_digest(header["recipient_id"], my_id):
         raise HybridError("Контейнер адресовано іншому отримувачу (recipient_id не збігається з вашим ключем)")
 
@@ -412,7 +490,7 @@ def decrypt_stream(
 def decrypt_file(
     in_path: str,
     out_path: str,
-    private: rsa.RSAPrivateKey,
+    private: rsa.RSAPrivateKey | gm.GMPrivateKey,
     tables: DESTables | None = None,
     buffer_size: int = DEFAULT_BUFFER,
 ) -> dict:

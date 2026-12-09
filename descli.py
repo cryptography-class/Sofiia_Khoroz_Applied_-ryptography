@@ -11,7 +11,7 @@ try:
     from descrypto import ciphers, compare, container, image_demo, keys
 except ModuleNotFoundError:
     sys.exit("Не знайдено бібліотеку Pillow. Запустіть програму через віртуальне середовище: .venv/bin/python descli.py")
-from descrypto import hybrid, rsa, rsakeys
+from descrypto import gm, gmkeys, hybrid, rsa, rsakeys
 from descrypto.benchmark import benchmark_crypto, measure_call, run_study
 from descrypto.des_tables import DESTableError, load_tables
 from descrypto.gcm import AuthenticationError
@@ -245,7 +245,8 @@ def _private_password(args, path: str) -> str | None:
     if getattr(args, "password", None):
         return args.password
     with open(path, "rb") as fh:
-        encrypted = rsakeys.is_encrypted_private(fh.read(rsakeys.MAX_KEY_FILE))
+        data = fh.read(rsakeys.MAX_KEY_FILE)
+    encrypted = rsakeys.is_encrypted_private(data) or gmkeys.is_encrypted_private(data)
     if not encrypted:
         return None
     if not sys.stdin.isatty():
@@ -273,8 +274,48 @@ def cmd_rsa_genkey(args) -> int:
     return 0
 
 
+def _is_gm_file(path: str) -> bool:
+    with open(path, "rb") as fh:
+        return gmkeys.is_gm_key(fh.read(rsakeys.MAX_KEY_FILE))
+
+
+def _load_recipient(path: str):
+    return gmkeys.load_public(path) if _is_gm_file(path) else rsakeys.load_public(path)
+
+
+def _load_private(args):
+    password = _private_password(args, args.private)
+    if _is_gm_file(args.private):
+        return gmkeys.load_private(args.private, password)
+    return rsakeys.load_private(args.private, password)
+
+
+def cmd_gm_genkey(args) -> int:
+    for path in (args.out_public, args.out_private):
+        if os.path.exists(path) and not args.force:
+            return _fail(f"Файл {path} вже існує (використайте --force)")
+    if not args.password and not args.no_password:
+        return _fail("Вкажіть --password для захисту закритого ключа або явно --no-password")
+    try:
+        key, seconds, _ = measure_call(lambda: gm.generate_keypair(args.bits))
+        gmkeys.save_public(key.public, args.out_public)
+        gmkeys.save_private(key, args.out_private, None if args.no_password else args.password)
+    except ERRORS as exc:
+        return _fail(str(exc))
+    print(f"Згенеровано пару Goldwasser–Micali-{args.bits} (p ≡ q ≡ 3 mod 4, y = n − 1) за {seconds:.2f} с")
+    print(f"  відкритий ключ (GMPublicKey): {args.out_public}")
+    print(f"  закритий ключ (GMPrivateKey{', під паролем' if args.password else ''}, 0600): {args.out_private}")
+    print(f"  відбиток SHA-256: {rsakeys.format_fingerprint(gmkeys.key_id(key.public))}")
+    return 0
+
+
 def cmd_fingerprint(args) -> int:
     try:
+        if _is_gm_file(args.key):
+            pub = gmkeys.load_public(args.key, bits=None)
+            print(f"Goldwasser–Micali-{pub.bits}")
+            print(f"SHA-256(GMPublicKey DER): {rsakeys.format_fingerprint(gmkeys.key_id(pub))}")
+            return 0
         pub = rsakeys.load_public(args.key, bits=None)
     except ERRORS as exc:
         return _fail(str(exc))
@@ -288,7 +329,7 @@ def cmd_hybrid_encrypt(args) -> int:
         return _fail(f"Вхідний файл не знайдено: {args.infile}")
     try:
         _check_buffer(args)
-        recipient = rsakeys.load_public(args.recipient)
+        recipient = _load_recipient(args.recipient)
         alg = ciphers.parse_algorithm(args.algorithm)[0]
         info, seconds, peak = measure_call(lambda: hybrid.encrypt_file(
             args.infile, args.outfile, recipient, args.algorithm, args.mode, args.padding,
@@ -310,7 +351,7 @@ def cmd_hybrid_decrypt(args) -> int:
         return _fail(f"Вхідний файл не знайдено: {args.infile}")
     try:
         _check_buffer(args)
-        private = rsakeys.load_private(args.private, _private_password(args, args.private))
+        private = _load_private(args)
         alg = hybrid.read_header(args.infile)["algorithm"]
         info, seconds, peak = measure_call(lambda: hybrid.decrypt_file(
             args.infile, args.outfile, private, _tables(args, alg), args.buffer))
@@ -346,7 +387,7 @@ def cmd_hybrid_study(args) -> int:
     except ValueError as exc:
         return _fail(str(exc))
     print(run_hybrid_study(sizes, args.runs, args.algorithm, args.mode, args.padding,
-                           args.buffer, args.keygen_runs))
+                           args.buffer, args.keygen_runs, args.profile))
     return 0
 
 
@@ -441,14 +482,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--force", action="store_true")
     sp.set_defaults(func=cmd_rsa_genkey)
 
-    sp = sub.add_parser("fingerprint", help="Лаб2: відбиток SHA-256 відкритого ключа RSA")
+    sp = sub.add_parser("gm-genkey", help="Лаб2: згенерувати пару Goldwasser–Micali-3072 для захисту FEK")
+    sp.add_argument("--out-public", required=True, help="відкритий ключ (GM PUBLIC KEY, .pem або .der)")
+    sp.add_argument("--out-private", required=True, help="закритий ключ (GM PRIVATE KEY PEM)")
+    sp.add_argument("--password", help="захистити закритий ключ паролем (PBES2)")
+    sp.add_argument("--no-password", action="store_true", help="зберегти закритий ключ без пароля")
+    sp.add_argument("--bits", type=int, default=gm.DEFAULT_BITS, choices=(gm.DEFAULT_BITS,))
+    sp.add_argument("--force", action="store_true")
+    sp.set_defaults(func=cmd_gm_genkey)
+
+    sp = sub.add_parser("fingerprint", help="Лаб2: відбиток SHA-256 відкритого ключа RSA або GM")
     sp.add_argument("--key", required=True)
     sp.set_defaults(func=cmd_fingerprint)
 
     sp = sub.add_parser("hybrid-encrypt", help="Лаб2: зашифрувати файл для адресата (контейнер v2)")
     sp.add_argument("--in", dest="infile", required=True)
     sp.add_argument("--out", dest="outfile", required=True)
-    sp.add_argument("--recipient", required=True, help="відкритий ключ RSA-3072 адресата")
+    sp.add_argument("--recipient", required=True, help="відкритий ключ адресата: RSA-3072 або GM-3072")
     sp.add_argument("--algorithm", default="AES-256", type=str.upper, choices=HYBRID_VARIANTS)
     sp.add_argument("--mode", default="gcm", choices=ALL_MODES)
     sp.add_argument("--padding", default="pkcs7", choices=SCHEMES, help="для gcm не застосовується")
@@ -458,7 +508,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("hybrid-decrypt", help="Лаб2: розшифрувати контейнер v2 своїм закритим ключем")
     sp.add_argument("--in", dest="infile", required=True)
     sp.add_argument("--out", dest="outfile", required=True)
-    sp.add_argument("--private", required=True, help="закритий ключ RSA (PKCS#8 PEM)")
+    sp.add_argument("--private", required=True, help="закритий ключ RSA (PKCS#8 PEM) або GM (GM PRIVATE KEY PEM)")
     sp.add_argument("--password", help="пароль до закритого ключа (інакше буде запит)")
     sp.add_argument("--buffer", type=int, default=hybrid.DEFAULT_BUFFER)
     sp.set_defaults(func=cmd_hybrid_decrypt)
@@ -471,6 +521,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--sizes-mb", default="1,10,105")
     sp.add_argument("--runs", type=int, default=5)
     sp.add_argument("--keygen-runs", type=int, default=5)
+    sp.add_argument("--profile", default="rsa", choices=("rsa", "gm"))
     sp.add_argument("--algorithm", default="AES-128", type=str.upper, choices=HYBRID_VARIANTS)
     sp.add_argument("--mode", default="gcm", choices=ALL_MODES)
     sp.add_argument("--padding", default="pkcs7", choices=SCHEMES)

@@ -14,6 +14,8 @@ __all__ = [
     "asn1",
     "rsa",
     "rsakeys",
+    "gm",
+    "gmkeys",
     "hybrid",
     "hybrid_bench",
     "sigkeys",
