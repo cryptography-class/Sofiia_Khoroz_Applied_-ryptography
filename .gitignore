@@ -15,3 +15,6 @@ examples/*/private/
 *.key.pem
 pair_data/
 dist/
+
+# тека для обміну в парі (ключі, контейнери, картинки)
+pair/
