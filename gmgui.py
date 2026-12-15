@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PAIR = os.path.join(ROOT, "pair")
 CLI = [sys.executable, os.path.join(ROOT, "descli.py")]
+ENV = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 
 
 class App:
@@ -122,7 +123,8 @@ class App:
         self.log(f"\n=== {title} ===\n$ descli.py {shown}")
 
         def work():
-            p = subprocess.run(CLI + args, cwd=ROOT, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            p = subprocess.run(CLI + args, cwd=ROOT, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               encoding="utf-8", errors="replace", env=ENV)
             text = (p.stdout + p.stderr).strip() or "(без виводу)"
             self.q.put(text + ("" if p.returncode == 0 else "\n✗ ПОМИЛКА"))
 
@@ -140,10 +142,13 @@ class App:
             return
         n, pw = self.v["name"].get().strip(), self.v["gen_pw"].get()
         pub, key = f"pair/{n}.pub.pem", f"pair/{n}.key.pem"
-        if os.path.exists(os.path.join(ROOT, key)) and not messagebox.askyesno("Увага", f"{key} уже є. Перезаписати?"):
-            return
+        extra = []
+        if os.path.exists(os.path.join(ROOT, key)) or os.path.exists(os.path.join(ROOT, pub)):
+            if not messagebox.askyesno("Увага", f"Ключі {n} уже є в теці pair. Перезаписати новими?"):
+                return
+            extra = ["--force"]
         self.v["dec_key"].set(os.path.join(ROOT, key))
-        self.run(["gm-genkey", "--out-public", pub, "--out-private", key, "--password", pw], "Створення ключів", hide=(pw,))
+        self.run(["gm-genkey", "--out-public", pub, "--out-private", key, "--password", pw] + extra, "Створення ключів", hide=(pw,))
 
     def fingerprint(self):
         if self.need("fp_key"):
@@ -213,7 +218,7 @@ class App:
 
         def work():
             p = subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/test_gm.py", "tests/test_hybrid_gm.py"],
-                               cwd=ROOT, capture_output=True, text=True)
+                               cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", env=ENV)
             self.q.put((p.stdout + p.stderr).strip().splitlines()[-1])
 
         threading.Thread(target=work, daemon=True).start()
